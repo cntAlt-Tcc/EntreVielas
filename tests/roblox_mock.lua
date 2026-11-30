@@ -7,9 +7,19 @@ __M = M
 
 -- ===== vetores =====
 local Vector2 = {}
-Vector2.__index = Vector2
 function Vector2.new(x, y)
     return setmetatable({ X = x or 0, Y = y or 0 }, Vector2)
+end
+-- `Vector2.__index = Vector2` faria `Magnitude` cair em rawget e voltar nil,
+-- e o codigo que mede distancia em tela (FOV) estoura em "compare number < nil".
+function Vector2.__index(a, k)
+    if k == "Magnitude" then return math.sqrt(a.X ^ 2 + a.Y ^ 2) end
+    if k == "Unit" then
+        local m = math.sqrt(a.X ^ 2 + a.Y ^ 2)
+        if m == 0 then return Vector2.new(0, 0) end
+        return Vector2.new(a.X / m, a.Y / m)
+    end
+    return rawget(Vector2, k)
 end
 Vector2.__add = function(a, b) return Vector2.new(a.X + b.X, a.Y + b.Y) end
 Vector2.__sub = function(a, b) return Vector2.new(a.X - b.X, a.Y - b.Y) end
@@ -325,6 +335,13 @@ function methods:Fire() end
 function methods:FireServer() end
 function methods:FireClient() end
 function methods:InvokeServer() return nil end
+-- Amizade no Roblox e uma chamada web. O mock responde a partir de
+-- M.__friends (UserId -> true), para o filtro "Ignorar Amigos" ter o que
+-- exercitar sem rede. UserId fixo por Player para o teste poder marcar alguem.
+M.__friends = {}
+function methods:IsFriendsWith(userId)
+    return M.__friends[userId] == true
+end
 -- Filhos moram em _children; buscar em _props devolvia nil e o render
 -- tratava o personagem como morto. Recursivo como o Roblox.
 local function findChild(self, name, recursive)
@@ -645,6 +662,9 @@ function M.addPlayer(name, teamColor, health)
     local plr = Instance.new("Player")
     plr.Name = name
     plr.DisplayName = name
+    -- UserId estavel por nome, para o teste de "Ignorar Amigos" marcar quem quiser.
+    plr.UserId = M.__nextUserId or 2
+    M.__nextUserId = (M.__nextUserId or 2) + 1
     plr.TeamColor = { Color = teamColor or Color3.fromRGB(0, 255, 0) }
     plr.Team = { TeamColor = { Color = teamColor or Color3.fromRGB(0, 255, 0) } }
     plr.Backpack = Instance.new("Backpack")
@@ -740,6 +760,8 @@ __lp.Backpack.Parent = __lp
 __lp.Parent = Players
 Players.LocalPlayer = __lp
 M.localPlayer = __lp
+__lp.UserId = 1
+M.__nextUserId = 2
 -- Entra na lista: o render itera GetPlayers(), nao LocalPlayer.
 if not M.players then M.players = {} end
 table.insert(M.players, __lp)
