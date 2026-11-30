@@ -2363,6 +2363,14 @@ local function NPC_Scan(force)
     return list
 end
 
+-- IsFriendsWith faz uma chamada web: pode falhar (sem rede, rate limit) e um
+-- erro aqui derrubaria a selecao de alvo inteira. Falha conta como "nao e
+-- amigo", que e o comportamento seguro para quem quer mirar.
+local function IsFriend(player)
+    local ok, res = pcall(function() return LocalPlayer:IsFriendsWith(player.UserId) end)
+    return ok and res == true
+end
+
 -- // Funções de Suporte
 local function IsVisible(targetPart)
     if not getgenv().Aimbot_WallCheck then return true end
@@ -2411,7 +2419,7 @@ local function GetClosestPlayer()
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer and p.Character then
             if getgenv().Aimbot_Whitelist[p.Name] then continue end
-            if getgenv().Aimbot_IgnoreFriends and LocalPlayer:IsFriendsWith(p.UserId) then continue end
+            if getgenv().Aimbot_IgnoreFriends and IsFriend(p) then continue end
             if getgenv().Aimbot_TeamCheck and p.Team == LocalPlayer.Team then continue end
 
             Consider(p.Character)
@@ -2782,6 +2790,10 @@ getgenv().SilentAim_ShowTarget = false
 getgenv().SilentAim_HitChance  = 100
 getgenv().SilentAim_Prediction = 0
 getgenv().SilentAim_NPCs       = true
+-- Mesmos filtros de alvo do Aimbot. Ficam desligados por padrão para o Silent
+-- Aim nao mudar de comportamento sozinho ao atualizar o script.
+getgenv().SilentAim_IgnoreFriends = false
+getgenv().SilentAim_ItemCheck     = false
 -- 360: ignora o FOV e considera alvos em qualquer direção (inclusive atrás).
 -- O wall check passa a ser obrigatório nesse modo, mesmo com o toggle de
 -- wall check desligado, senão o tiro atravessaria parede sem filtro nenhum.
@@ -2977,12 +2989,23 @@ local function SA_UpdateTarget()
         return
     end
 
+    -- Item Check: só mira se VOCÊ estiver segurando uma ferramenta, igual ao
+    -- Aimbot. Sem isso o Silent Aim continuava travando em alvo de mãos vazias.
+    if getgenv().SilentAim_ItemCheck then
+        if not LocalPlayer.Character:FindFirstChildOfClass("Tool") then
+            SA_TargetPart, SA_TargetPos = nil, nil
+            getgenv().SilentAim_CurrentPart = nil
+            return
+        end
+    end
+
     local center = FiveSync:GetFOVCenter(getgenv().SilentAim_FOVFollowMouse and "Mouse" or "Screen")
     local best = nil
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not getgenv().Aimbot_Whitelist[plr.Name] then
-            if not (getgenv().SilentAim_TeamCheck and plr.Team == LocalPlayer.Team) then
+            if not (getgenv().SilentAim_TeamCheck and plr.Team == LocalPlayer.Team)
+                and not (getgenv().SilentAim_IgnoreFriends and IsFriend(plr)) then
                 local char = plr.Character
                 if char then best = SA_ConsiderModel(char, center, best) end
             end
@@ -3358,6 +3381,10 @@ SAConfig:AddToggle({
 SAConfig:AddToggle({
     Flag = "SAConfig_IncluirNPCs", Name = "Incluir NPCs", Default = true, Callback = function(v) getgenv().SilentAim_NPCs = v end });
 SAConfig:AddToggle({
+    Flag = "SAConfig_IgnorarAmigos", Name = "Ignorar Amigos", Default = false, Callback = function(v) getgenv().SilentAim_IgnoreFriends = v end });
+SAConfig:AddToggle({
+    Flag = "SAConfig_ItemCheckVoc", Name = "Item Check (Você)", Default = false, Callback = function(v) getgenv().SilentAim_ItemCheck = v end });
+SAConfig:AddToggle({
     Flag = "SAConfig_GhostMode", Name = "Ghost Mode (Indetectável)", Default = false, Callback = function(v)
         getgenv().SilentAim_GhostMode = v
         SA_UpdateHooks()
@@ -3427,6 +3454,9 @@ getgenv().Vsync_SilentAim = {
     FrameMatchesFire = SA_FrameMatchesFire,
     CallingScriptMatchesFire = SA_CallingScriptMatchesFire,
     FireKeywords = SA_FireKeywords,
+    -- Selecao de alvo exposta para o teste exercitar os filtros sem hook.
+    UpdateTarget = SA_UpdateTarget,
+    GetTargetPart = function() return SA_TargetPart end,
 }
 end
 
@@ -4333,6 +4363,8 @@ local Config = {
     Enabled = false,
     SelfESP = false,
     TeamCheck = false,
+    -- NPCs nao tem Player: sem esta opcao o ESP so desenhava jogadores.
+    IncludeNPCs = false,
     MaxDistance = 1000,
     DynamicScaling = true,
     RefreshRate = 0, -- 0 para máximo FPS
@@ -5198,17 +5230,30 @@ local function ESP_Render()
     local showName, showDist, showItem = Config.Info.Name, Config.Info.Distance, Config.Info.Item
     local showSkel = Config.Skeleton.Enabled
 
+    -- Lista unificada: jogadores e, se ligado, NPCs. `player` fica nil para NPC,
+    -- que nao tem Team, Backpack nem DisplayName.
+    local targets = {}
     local players = Players:GetPlayers()
-    local seen = {}
     for i = 1, #players do
-        local player = players[i]
-        seen[player] = true
+        targets[#targets + 1] = { player = players[i], char = players[i].Character, key = players[i] }
+    end
+    if Config.IncludeNPCs then
+        for _, model in ipairs(NPC_Scan()) do
+            targets[#targets + 1] = { player = nil, char = model, key = model }
+        end
+    end
 
-        local char = player.Character
+    local seen = {}
+    for i = 1, #targets do
+        local entry = targets[i]
+        local player = entry.player
+        local char = entry.char
+        seen[entry.key] = true
+
         -- FindFirstChild percorre os filhos; feito tres vezes por jogador por
         -- frame. O cache abaixo guarda o resultado enquanto o personagem for o
         -- mesmo e as partes continuarem na arvore (respawn troca `char`).
-        local parts = ESP_PartsCache[player]
+        local parts = ESP_PartsCache[entry.key]
         local hum, hrp, head
         if parts and parts.char == char then
             hum, hrp, head = parts.hum, parts.hrp, parts.head
@@ -5220,45 +5265,48 @@ local function ESP_Render()
             hum = char and char:FindFirstChild("Humanoid")
             hrp = char and char:FindFirstChild("HumanoidRootPart")
             head = char and char:FindFirstChild("Head")
-            ESP_PartsCache[player] = { char = char, hum = hum, hrp = hrp, head = head }
+            ESP_PartsCache[entry.key] = { char = char, hum = hum, hrp = hrp, head = head }
         end
 
         -- Limpa e esquece quem saiu da cena (morte/saída), em vez de checar depois.
-        if not char or not hum or not hrp or hum.Health <= 0 then
-            if ESP_Cache[player] then ClearESP(player) end
+        -- `char.Parent` também conta: o modelo destacado do mundo (NPC removido,
+        -- personagem morto) continua com as partes filhas dele, então só olhar
+        -- `hum.Parent` deixaria o desenho preso até a próxima varredura de NPC.
+        if not char or not char.Parent or not hum or not hrp or hum.Health <= 0 then
+            if ESP_Cache[entry.key] then ClearESP(entry.key) end
             continue
         end
 
-        local skip = (not Config.SelfESP and player == LocalPlayer)
-            or (Config.TeamCheck and player ~= LocalPlayer and player.Team == LocalPlayer.Team)
+        local skip = (player == LocalPlayer and not Config.SelfESP)
+            or (Config.TeamCheck and player and player ~= LocalPlayer and player.Team == LocalPlayer.Team)
         if skip then
-            local data = ESP_Cache[player]
+            local data = ESP_Cache[entry.key]
             if data then HideData(data) end
             continue
         end
 
         if not head then
-            local data = ESP_Cache[player]
+            local data = ESP_Cache[entry.key]
             if data then HideData(data) end
             continue
         end
 
         local distance = (camPos - hrp.Position).Magnitude
         if distance > maxDist then
-            local data = ESP_Cache[player]
+            local data = ESP_Cache[entry.key]
             if data then HideData(data) end
             continue
         end
 
         local headPos, onScreen = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
         if not onScreen then
-            local data = ESP_Cache[player]
+            local data = ESP_Cache[entry.key]
             if data then HideData(data) end
             continue
         end
 
-        if not ESP_Cache[player] then InitPlayerESP(player) end
-        local data = ESP_Cache[player]
+        if not ESP_Cache[entry.key] then InitPlayerESP(entry.key) end
+        local data = ESP_Cache[entry.key]
 
         -- Cores efetivas deste jogador. Team Color vence o RGB global: quando
         -- os dois estão ligados, a cor do time é a base e o RGB só varia os
@@ -5266,7 +5314,7 @@ local function ESP_Render()
         local pBox, pFill, pText, pSkel, pTracer, pCircle = boxColor, fillColor, textColor, skelColor, tracerColor, circleColor
         local pArrow = (rb and Config.Arrow.RGB) and rainbowColor or Config.Arrow.Color
         local teamBase
-        if teamMode then
+        if teamMode and player then
             local base = ESP_TeamColor(player)
             teamBase = base
             if base then
@@ -5434,7 +5482,7 @@ local function ESP_Render()
         else HideText(data.HealthText) end
 
         if showName then
-            data.Name.Text = player.DisplayName or player.Name
+            data.Name.Text = player and (player.DisplayName or player.Name) or char.Name
             data.Name.Position = Vector2.new(headPos.X, topOff - ts)
             data.Name.Visible = true
             StyleText(data.Name, pText, ts, Config.Info.Transparency)
@@ -5443,7 +5491,8 @@ local function ESP_Render()
         else HideText(data.Name) end
 
         if showItem then
-            local tool = char:FindFirstChildOfClass("Tool") or (player.Backpack and player.Backpack:FindFirstChildOfClass("Tool"))
+            local tool = char:FindFirstChildOfClass("Tool")
+                or (player and player.Backpack and player.Backpack:FindFirstChildOfClass("Tool"))
             if tool then
                 data.Item.Text = tool.Name
                 data.Item.Position = Vector2.new(headPos.X, botOff + ts)
@@ -5538,12 +5587,12 @@ local function ESP_Render()
         end
     end
 
-    -- Jogadores que saíram do servidor: limpa o cache remanescente.
-    for player in pairs(ESP_Cache) do
-        if not seen[player] then ClearESP(player) end
+    -- Alvos que saíram da cena (jogador saiu/morreu, NPC removido): limpa o cache.
+    for key in pairs(ESP_Cache) do
+        if not seen[key] then ClearESP(key) end
     end
-    for player in pairs(ESP_PartsCache) do
-        if not seen[player] then ESP_PartsCache[player] = nil end
+    for key in pairs(ESP_PartsCache) do
+        if not seen[key] then ESP_PartsCache[key] = nil end
     end
 end
 
@@ -5616,6 +5665,8 @@ SecMain:AddToggle({
     Flag = "SecMain_SelfESP", Name = "Self ESP", Callback = function(v) Config.SelfESP = v end });
 SecMain:AddToggle({
     Flag = "SecMain_TeamCheck", Name = "Team Check", Callback = function(v) Config.TeamCheck = v end });
+SecMain:AddToggle({
+    Flag = "SecMain_IncluirNPCs", Name = "Incluir NPCs", Default = false, Callback = function(v) Config.IncludeNPCs = v end });
 SecMain:AddSlider({
     Flag = "SecMain_DistnciaMxima", Name = "Distância Máxima", Min = 100, Max = 10000, Default = 1000, Callback = function(v) Config.MaxDistance = v end });
 SecMain:AddToggle({
