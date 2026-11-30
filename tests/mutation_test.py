@@ -211,17 +211,90 @@ MUTS = [
     ("atributos das armas sao ignorados",
      '      local ok, attrs = pcall(function() return tool:GetAttributes() end)',
      '      local ok, attrs = pcall(function() return nil end)'),
+
+    # --- pulo: escrever no Humanoid com o toggle desligado ---
+    ("jump escreve no Humanoid sem o toggle",
+     '    if not JumpState.Force then',
+     '    if false then'),
+    ("jump nao restaura o original ao desligar",
+     '            pcall(function()\n                hum.JumpPower = saved.JumpPower\n                hum.UseJumpPower = saved.UseJumpPower\n            end)\n            JumpSaved[hum] = nil',
+     '            JumpSaved[hum] = nil'),
+    ("jump sobrescreve o original guardado",
+     '    if not JumpSaved[hum] then',
+     '    if true then'),
+    ("jump ignora o valor do slider",
+     '    hum.JumpPower = JumpPowerValue',
+     '    hum.JumpPower = 50'),
+    ("jump nao forca UseJumpPower ao ligar",
+     '    hum.UseJumpPower = true\n    hum.JumpPower = JumpPowerValue',
+     '    hum.JumpPower = JumpPowerValue'),
+
+    # --- jingle de entrada ---
+    ("jingle sem volume maximo",
+     '    SetupSound("Enter", Assets.Sounds.Enter, 1)',
+     '    SetupSound("Enter", Assets.Sounds.Enter, 0.3)'),
+    ("jingle com id errado",
+     '            Enter = "rbxassetid://18362692980",',
+     '            Enter = "rbxassetid://92972986635552",'),
+    ("jingle toca mais de uma vez",
+     '        if EnterPlayed then return end\n        EnterPlayed = true',
+     '        EnterPlayed = true'),
+    ("jingle nunca toca",
+     '        PlaySound("Enter")\n    end',
+     '    end'),
+    ("jingle nao e disparado no load",
+     'if type(PlayEnterSound) == "function" then PlayEnterSound() end',
+     'local _ = PlayEnterSound'),
+
+    # --- keystrokes mobile ---
+    ("mobile sem mapeamento de movimento",
+     '                if KSState.Enabled then\n                    local now = MoveKeys() or {}',
+     '                if false then\n                    local now = MoveKeys() or {}'),
+    ("mobile ignora a direcao da camera",
+     '            return {\n                W = move:Dot(flat) > 0.3,\n                S = move:Dot(flat) < -0.3,\n                D = move:Dot(right) > 0.3,\n                A = move:Dot(right) < -0.3,\n            }',
+     '            return { W = true, S = false, D = false, A = false }'),
+    ("mobile poll de teclado apaga o movimento",
+     '            if KSState.Enabled and not KSTouchMode then',
+     '            if KSState.Enabled then'),
+    ("mobile toque nao acende o mouse",
+     '                PlayMouseSound()\n                SetMouse("LEFT", true)',
+     '                PlayMouseSound()'),
+    ("mobile soltar dedo nao apaga o mouse",
+     '            if Keystrokes.Touches == 0 then SetMouse("LEFT", false) end',
+     '            if false then SetMouse("LEFT", false) end'),
+    ("mobile desligar nao solta as teclas",
+     '                    for _, name in ipairs({ "W", "A", "S", "D" }) do\n                        if lastMove[name] then\n                            lastMove[name] = false\n                            SetKey(name, false)\n                        end\n                    end',
+     '                    for _, name in ipairs({ "W", "A", "S", "D" }) do end'),
+    ("mobile nao usa a lista de toques",
+     '                    if not down then\n                        Keystrokes.Touches = 0\n                        SetMouse("LEFT", false)\n                    end',
+     '                    local _ = down'),
 ]
+
+# (driver, env extra). O driver mobile precisa de MOCK_TOUCH=1 para o painel
+# escolher o caminho do toque na montagem; o resto roda no default desktop.
+DRIVERS = [
+    ('esp_test.lua', {}),
+    ('dropdown_test.lua', {}),
+    ('api_compat_test.lua', {}),
+    ('hud_test.lua', {}),
+    ('weapons_test.lua', {}),
+    ('jump_physics_test.lua', {}),
+    ('enter_sound_test.lua', {}),
+    ('mobile_keystrokes_test.lua', {'MOCK_TOUCH': '1'}),
+]
+
 
 def run():
     outs = []
     tests_dir = ROOT / 'tests'
-    for driver in ['esp_test.lua', 'dropdown_test.lua', 'api_compat_test.lua',
-                   'hud_test.lua', 'weapons_test.lua']:
+    for driver, extra_env in DRIVERS:
         if not (tests_dir / driver).exists():
             continue
+        env = dict(os.environ)
+        env.update(extra_env)
         subprocess.run(['python3', str(tests_dir / 'harness.py'),
-                        str(tests_dir / driver)], capture_output=True, text=True)
+                        str(tests_dir / driver)], capture_output=True, text=True,
+                       env=env)
         r2 = subprocess.run(['/tmp/luaubin/luau', '/tmp/setup.lua'],
                             capture_output=True, text=True, timeout=180)
         o = r2.stdout + r2.stderr

@@ -41,8 +41,14 @@ Vector3.__unm = function(a) return Vector3.new(-a.X, -a.Y, -a.Z) end
 Vector3.__tostring = function(a) return string.format("(%.1f, %.1f, %.1f)", a.X, a.Y, a.Z) end
 function Vector3.__index(a, k)
     if k == "Magnitude" then return math.sqrt(a.X ^ 2 + a.Y ^ 2 + a.Z ^ 2) end
+    if k == "Unit" then
+        local m = math.sqrt(a.X ^ 2 + a.Y ^ 2 + a.Z ^ 2)
+        if m == 0 then return Vector3.new(0, 0, 0) end
+        return Vector3.new(a.X / m, a.Y / m, a.Z / m)
+    end
     return rawget(Vector3, k)
 end
+function Vector3:Dot(other) return self.X * other.X + self.Y * other.Y + self.Z * other.Z end
 
 -- ===== Color3 =====
 local Color3 = {}
@@ -260,6 +266,9 @@ local methods = instMeta.methods
 M.__soundsPlayed = {}
 function methods:Play()
     M.__soundsPlayed[#M.__soundsPlayed + 1] = self
+    -- PlayCount e o que distingue "tocou" de "foi criado e nunca tocou"; sem
+    -- ele o teste do jingle passaria mesmo se o som nunca saisse.
+    rawset(self, "PlayCount", (rawget(self, "PlayCount") or 0) + 1)
 end
 function methods:Stop() end
 
@@ -391,6 +400,15 @@ function CFrame.new(x, y, z)
 end
 CFrame.__mul = function(a, b)
     return CFrame.new(a.Position + b.Position)
+end
+-- Direcoes derivadas da rotacao. O mock guarda so Position (sem matriz), entao
+-- a rotacao e a identidade: frente = -Z, direita = +X, como no Roblox padrao.
+-- O painel mobile usa LookVector para converter MoveDirection em W/A/S/D.
+function CFrame.__index(a, k)
+    if k == "LookVector" then return Vector3.new(0, 0, -1) end
+    if k == "RightVector" then return Vector3.new(1, 0, 0) end
+    if k == "UpVector" then return Vector3.new(0, 1, 0) end
+    return rawget(CFrame, k)
 end
 
 -- ===== Drawing =====
@@ -610,6 +628,19 @@ game.IsDescendantOf = function() return true end
 
 -- jogadores
 M.players = {}
+-- Campos que o Script/A le e escreve no Humanoid. O Roblox real sempre tem
+-- todos; sem eles o mock estoura com "attempt to index nil" e o teste acusa
+-- erro no script em vez de no mock.
+local function fillHumanoid(hum)
+    hum.MoveDirection = Vector3.new(0, 0, 0)
+    hum.WalkSpeed = 16
+    hum.JumpPower = 50
+    hum.JumpHeight = 7.2
+    hum.UseJumpPower = false
+    return hum
+end
+M.fillHumanoid = fillHumanoid
+
 function M.addPlayer(name, teamColor, health)
     local plr = Instance.new("Player")
     plr.Name = name
@@ -623,7 +654,7 @@ function M.addPlayer(name, teamColor, health)
 
     local char = Instance.new("Model")
     char.Name = name
-    local hum = Instance.new("Humanoid")
+    local hum = fillHumanoid(Instance.new("Humanoid"))
     hum.Health = health or 100
     hum.MaxHealth = 100
     hum.HipHeight = 2
@@ -668,7 +699,7 @@ function M.giveLocalPlayerCharacter()
     local plr = M.localPlayer
     local char = Instance.new("Model")
     char.Name = "LocalPlayer"
-    local hum = Instance.new("Humanoid"); hum.Health = 100; hum.MaxHealth = 100
+    local hum = fillHumanoid(Instance.new("Humanoid")); hum.Health = 100; hum.MaxHealth = 100
     hum.HipHeight = 2; hum.RigType = { Name = "R15" }; hum.Parent = char
     local hrp = Instance.new("Part"); hrp.Name = "HumanoidRootPart"
     hrp.Position = Vector3.new(0, 0, 0); hrp.Size = Vector3.new(2, 2, 1)
@@ -743,6 +774,14 @@ UIS.GetMouseButtonsPressed = function()
     return out
 end
 UIS.GetFocusedTextBox = function() return nil end
+-- Mobile: o painel Keystrokes escolhe o modo de leitura por estas duas flags.
+-- O default e desktop (teclado), e o teste vira TouchEnabled/KeyboardEnabled
+-- antes de rodar o harness para exercitar o caminho do dedo.
+UIS.TouchEnabled = false
+UIS.KeyboardEnabled = true
+UIS.MouseEnabled = true
+M.__touches = {}
+UIS.GetTouches = function() return M.__touches end
 -- InputBegan/InputEnded/InputChanged/TouchTap NAO sao sobrescritos: o __index
 -- de instancia ja devolve sinais registraveis (mkSignal), e um stub que
 -- descarta o handler faz o teste passar sem exercitar o codigo de verdade.

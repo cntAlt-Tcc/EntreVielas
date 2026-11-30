@@ -57,12 +57,15 @@ do
             Open = "rbxassetid://127441833735276",
             Hover = "rbxassetid://117110103999401",
             Select = "rbxassetid://92972986635552",
+            -- Jingle de entrada, no volume maximo, uma vez por sessao.
+            Enter = "rbxassetid://18362692980",
         },
 
         Volume = {
             Open = 0.45,
             Hover = 0.18,
             Select = 0.45,
+            Enter = 1,
         },
     }
 
@@ -118,6 +121,11 @@ do
         SetupSound(Name, SoundId, Assets.Volume[Name] or 0.3)
     end
 
+    -- Jingle de entrada: toca uma vez, quando o menu carrega depois da escolha
+    -- de modo, no volume maximo. Fica em SoundService para sobreviver ao
+    -- Destroy do seletor.
+    SetupSound("Enter", Assets.Sounds.Enter, 1)
+
     local function PlaySound(Name)
         local Sound = Sounds[Name]
 
@@ -130,6 +138,16 @@ do
             Sound.TimePosition = 0
             Sound:Play()
         end)
+    end
+
+    -- O jingle de entrada e disparado por quem carrega a lib, nao pelo seletor:
+    -- o seletor se destroi em 0.23s e levaria o som junto. Toca uma vez por
+    -- sessao: reabrir o menu ou rodar o script de novo nao empilha o som.
+    local EnterPlayed = false
+    getgenv().Vsync_PlayEnterSound = function()
+        if EnterPlayed then return end
+        EnterPlayed = true
+        PlaySound("Enter")
     end
 
     --========================================================
@@ -634,6 +652,12 @@ if SelectedMode == "Performance" then
 else
     print("[Vsync] Modo FULL - visual completo.")
 end
+
+-- Jingle de entrada: uma vez, quando o menu carrega depois da escolha. Sai
+-- daqui (e nao do seletor) porque o seletor se destroi em 0.23s e levaria o
+-- som junto; a funcao toca no SoundService, que sobrevive.
+local PlayEnterSound = getgenv().Vsync_PlayEnterSound
+if type(PlayEnterSound) == "function" then PlayEnterSound() end
 -- Tema: preto e branco neon (branco bem brilhante sobre preto)
 FiveSync.Colors.Highlight       = Color3.fromRGB(255, 255, 255)
 FiveSync.Colors.Toggle          = Color3.fromRGB(255, 255, 255)
@@ -1015,12 +1039,40 @@ local function GetRoot()
     local char = Player.Character
     return char and char:FindFirstChild("HumanoidRootPart")
 end
+-- Original guardado na primeira escrita, por Humanoid: o respawn troca de
+-- Humanoid e cada um tem os seus valores.
+local JumpSaved = setmetatable({}, { __mode = "k" })
+
+-- Escrever no Humanoid muda a fisica do personagem e o servidor ve a
+-- diferenca. Antes isto rodava sempre, inclusive no load e a cada respawn com
+-- "Forca Do Pulo" desligada: forcar UseJumpPower = true em jogo que usa
+-- JumpHeight multiplica o pulo (e em jogo com anti-cheat vira kick). Agora so
+-- escreve com o toggle ligado, e desligar devolve o original.
 local function ApplyJump()
     local hum = GetHumanoid()
     if not hum then return end
 
+    if not JumpState.Force then
+        local saved = JumpSaved[hum]
+        if saved then
+            pcall(function()
+                hum.JumpPower = saved.JumpPower
+                hum.UseJumpPower = saved.UseJumpPower
+            end)
+            JumpSaved[hum] = nil
+        end
+        return
+    end
+
+    if not JumpSaved[hum] then
+        JumpSaved[hum] = {
+            JumpPower = hum.JumpPower,
+            UseJumpPower = hum.UseJumpPower,
+        }
+    end
+
     hum.UseJumpPower = true
-    hum.JumpPower = JumpState.Force and JumpPowerValue or 50
+    hum.JumpPower = JumpPowerValue
 end
 local function ClearJumpConnections()
     for _, v in ipairs(JumpConnections) do
@@ -7128,10 +7180,15 @@ local KeystrokesTab = GuiContainer:DrawTab({
 
     -- Rede de seguranca: se um InputEnded se perder (foco da janela), a tecla
     -- ficaria acesa para sempre. O poll solta o que o servico ja nao reporta.
+    -- No celular nao existe tecla para consultar (IsKeyDown sempre false), e
+    -- este poll apagaria o que o loop de movimento acabou de acender; la quem
+    -- manda e o MoveDirection.
+    local KSTouchMode = KSUIS.TouchEnabled and not KSUIS.KeyboardEnabled
+
     task.spawn(function()
         while true do
             task.wait(0.25)
-            if KSState.Enabled then
+            if KSState.Enabled and not KSTouchMode then
                 for name, data in pairs(Keystrokes.Keys) do
                     if data.Active and not AnyCodeDown(name) then
                         SetKey(name, false)
@@ -7140,6 +7197,100 @@ local KeystrokesTab = GuiContainer:DrawTab({
             end
         end
     end)
+
+    -- ============ mobile ============
+    -- No celular nao existe tecla: o jogador usa o direcional virtual, e o
+    -- servico de input nao reporta W/A/S/D. O estado vem de MoveDirection, que
+    -- e o que o proprio Humanoid usa para andar. Toque na tela acende o clique
+    -- do mouse, que e o equivalente ao botao esquerdo.
+    if KSTouchMode then
+        -- Direcao vem em espaco de mundo; converter para o da camera da o W
+        -- como "para frente do que a camera mostra", que e o que o dedo faz.
+        local function MoveKeys()
+            if not localPlayer then return nil end
+            local char = localPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local camera = workspace.CurrentCamera
+            if not hum or not camera then return nil end
+
+            local move = hum.MoveDirection
+            if move.Magnitude < 0.1 then return nil end
+
+            local look = camera.CFrame.LookVector
+            local flat = Vector3.new(look.X, 0, look.Z)
+            if flat.Magnitude < 1e-3 then return nil end
+            flat = flat.Unit
+            local right = Vector3.new(-flat.Z, 0, flat.X)
+
+            return {
+                W = move:Dot(flat) > 0.3,
+                S = move:Dot(flat) < -0.3,
+                D = move:Dot(right) > 0.3,
+                A = move:Dot(right) < -0.3,
+            }
+        end
+
+        local lastMove = {}
+
+        task.spawn(function()
+            while true do
+                task.wait(0.05)
+                if KSState.Enabled then
+                    local now = MoveKeys() or {}
+                    for _, name in ipairs({ "W", "A", "S", "D" }) do
+                        local pressed = now[name] == true
+                        if pressed ~= lastMove[name] then
+                            lastMove[name] = pressed
+                            if pressed then PlayKeySound() end
+                            SetKey(name, pressed)
+                        end
+                    end
+                else
+                    for _, name in ipairs({ "W", "A", "S", "D" }) do
+                        if lastMove[name] then
+                            lastMove[name] = false
+                            SetKey(name, false)
+                        end
+                    end
+                end
+            end
+        end)
+
+        -- Toque: um dedo na tela conta como botao esquerdo. O InputEnded de
+        -- touch nem sempre chega (o dedo sai da area), entao o contador de
+        -- toques ativos e a fonte da verdade e o poll solta o que sobrar.
+        Connect(KSUIS.InputBegan, function(input)
+            if not KSState.Enabled then return end
+            if input.UserInputType ~= Enum.UserInputType.Touch then return end
+            Keystrokes.Touches = (Keystrokes.Touches or 0) + 1
+            if Keystrokes.Touches == 1 then
+                PlayMouseSound()
+                SetMouse("LEFT", true)
+            end
+        end)
+
+        Connect(KSUIS.InputEnded, function(input)
+            if input.UserInputType ~= Enum.UserInputType.Touch then return end
+            Keystrokes.Touches = math.max((Keystrokes.Touches or 1) - 1, 0)
+            if Keystrokes.Touches == 0 then SetMouse("LEFT", false) end
+        end)
+
+        task.spawn(function()
+            while true do
+                task.wait(0.25)
+                if KSState.Enabled and (Keystrokes.Touches or 0) > 0 then
+                    local down = false
+                    pcall(function()
+                        down = #KSUIS:GetTouches() > 0
+                    end)
+                    if not down then
+                        Keystrokes.Touches = 0
+                        SetMouse("LEFT", false)
+                    end
+                end
+            end
+        end)
+    end
 
     -- Arrastar: so com Lock desligado. Travado, o painel continua lendo input
     -- normalmente, so nao sai do lugar.
