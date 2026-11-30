@@ -104,6 +104,10 @@ if _seed_at != -1:
     driver = driver[:_seed_at] + driver[_end + 1:]
 
 mode = os.environ.get('MOCK_MODE', 'Performance')
+# MOCK_TOUCH=1 roda o script como se estivesse num celular: TouchEnabled sem
+# teclado. Precisa valer ANTES do Script/A rodar, porque o painel Keystrokes
+# escolhe o caminho de leitura na montagem, nao a cada frame.
+touch = 'true' if os.environ.get('MOCK_TOUCH', '0') == '1' else 'false'
 has_numeric = 'Config.Numeric' in lib_body
 # Grafia errada e codigo morto: nada le Config.Numberic. Se voltar, o default
 # do AddTextBox deixa de registrar a chave que o parse consulta.
@@ -216,6 +220,15 @@ if __PRE_SEED then
         if dir and not isfolder(dir) then makefolder(dir) end
         writefile(pth, data)
     end
+end
+
+-- Modo mobile: ligado antes do Script/A para o painel Keystrokes escolher o
+-- caminho do toque na montagem.
+if {touch} then
+    local __uis = game:GetService("UserInputService")
+    __uis.TouchEnabled = true
+    __uis.KeyboardEnabled = false
+    __uis.MouseEnabled = false
 end
 
 -- ===== inject.lua =====
