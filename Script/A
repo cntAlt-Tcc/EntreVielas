@@ -708,18 +708,27 @@ local function formatRemaining(remaining)
     return string.format("%dm", minutes)
 end
 
-local function updateExpireText()
-    local remaining = (_G.LoaderExpireAt or 0) - os.time()
-    Window:Update({ ExpireDate = formatRemaining(remaining) })
-end
+-- `LoaderExpireAt` so existe quando um keysystem externo define o timestamp
+-- unix do vencimento. Sem ele (caso padrao aqui, o keysystem saiu), o rodape
+-- tem que dizer "Nunca expira"; calcular `0 - os.time()` daria "Expirada".
+local ExpireAt = _G.LoaderExpireAt
 
-updateExpireText()
-task.spawn(function()
-    while true do
-        task.wait(300)
-        updateExpireText()
+if type(ExpireAt) == "number" then
+    local function updateExpireText()
+        local remaining = ExpireAt - os.time()
+        Window:Update({ ExpireDate = formatRemaining(remaining) })
     end
-end)
+
+    updateExpireText()
+    task.spawn(function()
+        while true do
+            task.wait(300)
+            updateExpireText()
+        end
+    end)
+else
+    Window:Update({ ExpireDate = "Nunca expira" })
+end
 Window:DrawCategory({ Name = "Vsync Menu V1" })
 local WlcT = Window:DrawTab({
     Name = "| Bem-Vindo",
@@ -6833,14 +6842,8 @@ local KeystrokesTab = GuiContainer:DrawTab({
             Transparency = 0.1,
         }, key)
 
-        Make("UIGradient", {
-            Rotation = 90,
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(48, 48, 57)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(21, 21, 27)),
-            }),
-        }, key)
-
+        -- Sem UIGradient: ele multiplica BackgroundColor3, entao o gradiente
+        -- escuro puxava toda cor de pressionada de volta para quase o repouso.
         local label = Make("TextLabel", {
             Size = UDim2.fromScale(1, 1),
             BackgroundTransparency = 1,
@@ -7283,6 +7286,16 @@ local KeystrokesTab = GuiContainer:DrawTab({
 
         local lastMove = {}
 
+        -- Pulo: no celular nao ha tecla, entao o estado do Humanoid e o unico
+        -- sinal. Jumping cobre a subida e Freefall a descida; cair de uma
+        -- altura tambem acende, que e como os HUDs de tecla costumam mostrar.
+        local function JumpActive(hum)
+            local ok, state = pcall(function() return hum:GetState() end)
+            if not ok or not state then return false end
+            return state == Enum.HumanoidStateType.Jumping
+                or state == Enum.HumanoidStateType.Freefall
+        end
+
         task.spawn(function()
             while true do
                 task.wait(0.05)
@@ -7296,8 +7309,17 @@ local KeystrokesTab = GuiContainer:DrawTab({
                             SetKey(name, pressed)
                         end
                     end
+
+                    local char = localPlayer and localPlayer.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    local jumping = hum ~= nil and JumpActive(hum)
+                    if jumping ~= lastMove.SPACE then
+                        lastMove.SPACE = jumping
+                        if jumping then PlayKeySound() end
+                        SetKey("SPACE", jumping)
+                    end
                 else
-                    for _, name in ipairs({ "W", "A", "S", "D" }) do
+                    for _, name in ipairs({ "W", "A", "S", "D", "SPACE" }) do
                         if lastMove[name] then
                             lastMove[name] = false
                             SetKey(name, false)
@@ -7762,6 +7784,26 @@ Settings:AddToggle({
         Window.AlwayShowTab = v;
     end,
 })
+
+-- Toca o som de selecao (o mesmo do seletor lite/full) toda vez que o menu
+-- abre. A lib ja toca o MenuOpen; este e um som a parte, com flag propria,
+-- para quem quer o "confirm" a cada abertura.
+local MenuOpenSound = false
+
+Settings:AddToggle({
+    Flag = "Settings_MenuOpenSound",
+    Name = "Som ao Abrir o Menu",
+    Default = false,
+    Callback = function(v)
+        MenuOpenSound = v;
+    end,
+})
+
+Window:OnToggle(function(open)
+    if open and MenuOpenSound then
+        FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://92972986635552")
+    end
+end)
 
 -- Opções da janela: esconder lista de keybinds, tecla do menu e liberar mouse
 Window:DrawMenuOptions(Settings);

@@ -175,6 +175,42 @@ __ok("mobile: evento perdido nao gruda o clique",
     mouseLeft and mouseLeft.BackgroundColor3 == restColor,
     mouseLeft and tostring(mouseLeft.BackgroundColor3))
 
+-- 9b. Pulo: no celular nao existe tecla para consultar, entao o painel le o
+-- estado do Humanoid. Sem isso o SPACE nunca acende quando o jogador pula.
+local space = keyFrame("SPACE")
+__ok("mobile: tecla SPACE existe", space ~= nil)
+
+if space then
+    local spaceRest = space.BackgroundColor3
+    hum.__state = Enum.HumanoidStateType.Running
+    __M.__drain(10)
+    __ok("mobile: parado nao acende SPACE", space.BackgroundColor3 == spaceRest)
+
+    hum.__state = Enum.HumanoidStateType.Jumping
+    __M.__drain(10)
+    __ok("mobile: subindo acende SPACE", space.BackgroundColor3 ~= spaceRest,
+        tostring(space.BackgroundColor3))
+
+    hum.__state = Enum.HumanoidStateType.Freefall
+    __M.__drain(10)
+    __ok("mobile: caindo mantem SPACE aceso", space.BackgroundColor3 ~= spaceRest)
+
+    hum.__state = Enum.HumanoidStateType.Landed
+    __M.__drain(10)
+    __ok("mobile: pousar apaga SPACE", space.BackgroundColor3 == spaceRest)
+
+    -- Desligar o painel com o pulo ativo nao pode deixar o SPACE preso aceso.
+    hum.__state = Enum.HumanoidStateType.Jumping
+    __M.__drain(10)
+    __ok("mobile: SPACE aceso antes de desligar", space.BackgroundColor3 ~= spaceRest)
+    LIB.Flags["KS_Ativar"]:SetValue(false)
+    __M.__drain(12)
+    __ok("mobile: desligar apaga SPACE", space.BackgroundColor3 == spaceRest)
+    LIB.Flags["KS_Ativar"]:SetValue(true)
+    hum.__state = Enum.HumanoidStateType.Running
+    __M.__drain(10)
+end
+
 -- 10. Desligar o painel solta as teclas acesas, senao ficariam presas na tela.
 hum.MoveDirection = Vector3.new(0, 0, -1)
 __M.__drain(10)

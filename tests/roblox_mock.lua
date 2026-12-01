@@ -127,6 +127,11 @@ Rect = { new = function(...) return { ... } end }
 -- M.__enumKeys para auditoria.
 local ENUM_ITEMS = {
     HighlightDepthMode = { "AlwaysOnTop", "Occluded" },
+    -- GetState() do Humanoid: o painel de keystrokes acende o SPACE pelo
+    -- estado (no celular nao ha tecla). Estrito como no Roblox, para um nome
+    -- errado virar nil e o bug aparecer em vez de passar calado.
+    HumanoidStateType = { "Running", "Jumping", "Freefall", "Landed",
+                          "Seated", "Climbing", "Swimming", "Dead" },
 }
 M.__enumKeys = {}
 local Enum = setmetatable({}, { __index = function(t, k)
@@ -654,6 +659,13 @@ local function fillHumanoid(hum)
     hum.JumpPower = 50
     hum.JumpHeight = 7.2
     hum.UseJumpPower = false
+    -- Estado do Humanoid: o painel de keystrokes le GetState() para acender o
+    -- SPACE no celular (nao existe tecla para consultar). Sem isso o pcall
+    -- engole o erro e o SPACE nunca acende.
+    hum.__state = Enum.HumanoidStateType.Running
+    -- Le por self.__state (que passa pelo __index do mock, ou seja _props) e
+    -- nao por rawget: toda atribuicao de propriedade no mock cai em _props.
+    hum.GetState = function(self) return self.__state end
     return hum
 end
 M.fillHumanoid = fillHumanoid
