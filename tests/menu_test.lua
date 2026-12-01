@@ -230,4 +230,25 @@ if Window and flag then
         tostring(menuSounds()))
 end
 
+-- Rodape: o tempo de key so existe quando um keysystem externo publica
+-- `LoaderExpireAt`. Sem ele o rodape precisa dizer "Nunca expira"; calcular
+-- `0 - os.time()` imprime "Expirada" numa key que nao expira.
+local gui = __M.Lib and __M.Lib.Windows and __M.Lib.Windows[1]
+local expireTexts = {}
+local function scanExpire(obj, depth)
+    if depth > 16 then return end
+    for _, child in pairs(obj:GetChildren()) do
+        if child.ClassName == "TextLabel" and type(child.Text) == "string"
+            and (child.Text:find("expira") or child.Text:find("Expirada")) then
+            expireTexts[#expireTexts + 1] = child.Text
+        end
+        pcall(scanExpire, child, depth + 1)
+    end
+end
+if gui then scanExpire(gui, 0) end
+__ok("rodape: nenhum campo de expiracao encontrado", #expireTexts > 0, #expireTexts)
+for _, text in ipairs(expireTexts) do
+    __ok("rodape: sem keysystem diz 'Nunca expira'", text == "Nunca expira", text)
+end
+
 print(__PASS .. " passaram, " .. __FAIL .. " falharam")

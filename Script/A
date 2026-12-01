@@ -708,18 +708,27 @@ local function formatRemaining(remaining)
     return string.format("%dm", minutes)
 end
 
-local function updateExpireText()
-    local remaining = (_G.LoaderExpireAt or 0) - os.time()
-    Window:Update({ ExpireDate = formatRemaining(remaining) })
-end
+-- `LoaderExpireAt` so existe quando um keysystem externo define o timestamp
+-- unix do vencimento. Sem ele (caso padrao aqui, o keysystem saiu), o rodape
+-- tem que dizer "Nunca expira"; calcular `0 - os.time()` daria "Expirada".
+local ExpireAt = _G.LoaderExpireAt
 
-updateExpireText()
-task.spawn(function()
-    while true do
-        task.wait(300)
-        updateExpireText()
+if type(ExpireAt) == "number" then
+    local function updateExpireText()
+        local remaining = ExpireAt - os.time()
+        Window:Update({ ExpireDate = formatRemaining(remaining) })
     end
-end)
+
+    updateExpireText()
+    task.spawn(function()
+        while true do
+            task.wait(300)
+            updateExpireText()
+        end
+    end)
+else
+    Window:Update({ ExpireDate = "Nunca expira" })
+end
 Window:DrawCategory({ Name = "Vsync Menu V1" })
 local WlcT = Window:DrawTab({
     Name = "| Bem-Vindo",

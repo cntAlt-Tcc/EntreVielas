@@ -328,6 +328,14 @@ MUTS = [
     ("som do menu usa id errado",
      'FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://92972986635552")',
      'FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://1")'),
+
+    # --- rodape: tempo de key ---
+    ("rodape le LoaderExpireAt ausente como 0",
+     '    Window:Update({ ExpireDate = "Nunca expira" })\nend\nWindow:DrawCategory',
+     '    Window:Update({ ExpireDate = formatRemaining((_G.LoaderExpireAt or 0) - os.time()) })\nend\nWindow:DrawCategory'),
+    ("rodape sem keysystem mente 'Expirada'",
+     '    Window:Update({ ExpireDate = "Nunca expira" })',
+     '    Window:Update({ ExpireDate = "Expirada" })'),
 ]
 
 # Mutacoes em inject.lua (a lib). Mesmo contrato: o teste tem que ficar vermelho.
