@@ -6757,6 +6757,7 @@ function FiveSync.new(Config : Window)
 		Tabs = {},
 		LastTab = nil,
 		IsOpen = true,
+		ToggleListeners = {},
 		AlwayShowTab = false,
 		THREADS = {},
 		PerformanceMode = Config.PerformanceMode,
@@ -7377,6 +7378,14 @@ function FiveSync.new(Config : Window)
 		ScreenGuiObj.Enabled = bool;
 	end;
 
+	-- Runs a callback on every open/close, after the built-in state is
+	-- applied. The open jingle lives in the consumer so the UI can
+	-- toggle it without touching the library.
+	function WindowArgs:OnToggle(fn: (boolean) -> ())
+		table.insert(WindowArgs.ToggleListeners, fn);
+		return fn;
+	end;
+
 	function WindowArgs:DrawCategory(config : Category)
 		config = config or {};
 		config.Name = config.Name or "Category";
@@ -7548,7 +7557,7 @@ function FiveSync.new(Config : Window)
 
 		local ContainerTab = Instance.new("Frame")
 		local MainFrame = Instance.new("Frame")
-		local Top = Instance.new("Frame")
+		local Top = Instance.new("ScrollingFrame")
 		local UIListLayout = Instance.new("UIListLayout")
 
 		ContainerTab.Name = FiveSync:_RandomString()
@@ -7579,12 +7588,63 @@ function FiveSync.new(Config : Window)
 		Top.BorderSizePixel = 0
 		Top.Size = UDim2.new(1, 0, 0, 25)
 		Top.ZIndex = 7
+		-- A strip de abas internas rola no eixo X: uma aba Combat tem mais
+		-- abas do que cabem na largura da janela, e antes as que sobravam
+		-- ficavam inalcancaveis.
+		Top.Active = true
+		Top.ScrollingDirection = Enum.ScrollingDirection.X
+		Top.ScrollBarThickness = 0
+		Top.ElasticBehavior = Enum.ElasticBehavior.Never
+		Top.BackgroundTransparency = 1.000
+		Top.BorderSizePixel = 0
+		Top.ClipsDescendants = true
+		Top.CanvasSize = UDim2.new(0, 0, 0, 0)
+		Top.CanvasPosition = Vector2.new(0, 0)
 
 		UIListLayout.Parent = Top
 		UIListLayout.FillDirection = Enum.FillDirection.Horizontal
 		UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 		UIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 		UIListLayout.Padding = UDim.new(0, 10)
+
+		-- Canvas do tamanho do conteudo: sem isso o ScrollingFrame acha que
+		-- nada transborda e o arrasto nao tem para onde ir.
+		local UpdateTabCanvas = function()
+			Top.CanvasSize = UDim2.fromOffset(UIListLayout.AbsoluteContentSize.X, 0)
+		end
+		UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(UpdateTabCanvas)
+		UpdateTabCanvas()
+
+		-- Arrastar a strip com o mouse ou o dedo. O ScrollingFrame do Roblox
+		-- so rola pela barra (aqui invisivel) ou pela roda do mouse, entao o
+		-- arrasto horizontal e feito na mao.
+		do
+			local dragging, dragStart, startCanvas = false, nil, nil
+
+			Top.InputBegan:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1
+					and input.UserInputType ~= Enum.UserInputType.Touch then return end
+				dragging = true
+				dragStart = input.Position
+				startCanvas = Top.CanvasPosition
+			end)
+
+			Top.InputEnded:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1
+					and input.UserInputType ~= Enum.UserInputType.Touch then return end
+				dragging = false
+			end)
+
+			Top.InputChanged:Connect(function(input)
+				if not dragging then return end
+				if input.UserInputType ~= Enum.UserInputType.MouseMovement
+					and input.UserInputType ~= Enum.UserInputType.Touch then return end
+				local delta = input.Position.X - dragStart.X
+				local maxScroll = math.max(Top.AbsoluteCanvasSize.X - Top.AbsoluteSize.X, 0)
+				Top.CanvasPosition = Vector2.new(
+					math.clamp(startCanvas.X - delta, 0, maxScroll), 0)
+			end)
+		end
 
 		-- Functions --
 		Highlight:GetPropertyChangedSignal('BackgroundTransparency'):Connect(function()
@@ -10510,6 +10570,10 @@ function FiveSync.new(Config : Window)
 				for i,v in next , WindowArgs.Tabs do
 					v.Remote:Fire(false);
 				end;
+			end;
+
+			for _, Listener in next, WindowArgs.ToggleListeners do
+				pcall(Listener, Value);
 			end;
 		end;
 

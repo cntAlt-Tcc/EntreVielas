@@ -77,6 +77,9 @@ if SCRIPT_NAME == 'Script/A':
         '    %s = %s,\n' % (x, x) for x in save_present) + '}\n'
     main += '__M.Save.FS = __FS\n'
     main += '__M.Lib = FiveSync\n'
+    # A janela e o objeto que expoe Toggle/OnToggle; o teste de menu
+    # precisa dela para exercitar abertura/fechamento de verdade.
+    main += '__M.Window = Window\n'
     main += '__M.SA = getgenv().Vsync_SilentAim\n'
 
 driver = ''

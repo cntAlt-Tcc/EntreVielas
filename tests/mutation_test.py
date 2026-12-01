@@ -4,7 +4,7 @@ import subprocess, shutil, pathlib, sys, os
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / 'Script' / 'A'
-BAK = ROOT / 'tests' / '.A.bak'
+INJECT = ROOT / 'inject.lua'
 
 MUTS = [
     ("DepthMode volta a 'Always' no default",
@@ -34,7 +34,7 @@ MUTS = [
      'HideList(is3D and data.Glow.Box or data.Glow.Box3D)',
      ''),
     ("self esp ignora o filtro",
-     'local skip = (not Config.SelfESP and player == LocalPlayer)',
+     'local skip = (player == LocalPlayer and not Config.SelfESP)',
      'local skip = false'),
     ("maxdistance ignorada",
      '        if distance > maxDist then',
@@ -263,8 +263,8 @@ MUTS = [
      '            if Keystrokes.Touches == 0 then SetMouse("LEFT", false) end',
      '            if false then SetMouse("LEFT", false) end'),
     ("mobile desligar nao solta as teclas",
-     '                    for _, name in ipairs({ "W", "A", "S", "D" }) do\n                        if lastMove[name] then\n                            lastMove[name] = false\n                            SetKey(name, false)\n                        end\n                    end',
-     '                    for _, name in ipairs({ "W", "A", "S", "D" }) do end'),
+     '                    for _, name in ipairs({ "W", "A", "S", "D", "SPACE" }) do\n                        if lastMove[name] then\n                            lastMove[name] = false\n                            SetKey(name, false)\n                        end\n                    end',
+     '                    for _, name in ipairs({ "W", "A", "S", "D", "SPACE" }) do end'),
     ("mobile nao usa a lista de toques",
      '                    if not down then\n                        Keystrokes.Touches = 0\n                        SetMouse("LEFT", false)\n                    end',
      '                    local _ = down'),
@@ -296,6 +296,68 @@ MUTS = [
     ("sa trata falha de amizade como amigo",
      '    return ok and res == true',
      '    return (not ok) or res == true'),
+
+    # --- keystrokes: cor da tecla pressionada ---
+    ("keystroke volta a ter UIGradient",
+     '        -- Sem UIGradient: ele multiplica BackgroundColor3, entao o gradiente\n'
+     '        -- escuro puxava toda cor de pressionada de volta para quase o repouso.\n'
+     '        local label = Make("TextLabel", {',
+     '        Make("UIGradient", { Rotation = 90, Color = ColorSequence.new({\n'
+     '            ColorSequenceKeypoint.new(0, Color3.fromRGB(48,48,57)),\n'
+     '            ColorSequenceKeypoint.new(1, Color3.fromRGB(21,21,27)) }) }, key)\n'
+     '        local label = Make("TextLabel", {'),
+    ("tecla pressionada nao muda a cor",
+     '            Tween(data.Frame, { BackgroundColor3 = KSState.KeyPressedColor })',
+     '            Tween(data.Frame, { BackgroundColor3 = KSState.KeyColor })'),
+
+    # --- keystrokes: SPACE no celular ---
+    ("mobile nao le o estado do Humanoid",
+     '            local ok, state = pcall(function() return hum:GetState() end)',
+     '            local ok, state = false, nil'),
+    ("pulo nao acende o SPACE",
+     '                        SetKey("SPACE", jumping)',
+     '                        SetKey("SPACE", false)'),
+
+    # --- som ao abrir o menu ---
+    ("som do menu ignora a flag",
+     '    if open and MenuOpenSound then',
+     '    if open then'),
+    ("som do menu toca ao fechar tambem",
+     '    if open and MenuOpenSound then',
+     '    if MenuOpenSound then'),
+    ("som do menu usa id errado",
+     'FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://92972986635552")',
+     'FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://1")'),
+]
+
+# Mutacoes em inject.lua (a lib). Mesmo contrato: o teste tem que ficar vermelho.
+INJECT_MUTS = [
+    ("strip de abas volta a ser Frame",
+     '\t\tlocal Top = Instance.new("ScrollingFrame")',
+     '\t\tlocal Top = Instance.new("Frame")'),
+    ("strip nao rola no eixo X",
+     '\t\tTop.ScrollingDirection = Enum.ScrollingDirection.X',
+     '\t\tTop.ScrollingDirection = Enum.ScrollingDirection.Y'),
+    ("arrasto das abas sem limite",
+     '\t\t\t\t\tmath.clamp(startCanvas.X - delta, 0, maxScroll), 0)',
+     '\t\t\t\t\tstartCanvas.X - delta, 0)'),
+    ("arrasto das abas ignora o delta",
+     '\t\t\t\t\tmath.clamp(startCanvas.X - delta, 0, maxScroll), 0)',
+     '\t\t\t\t\tmath.clamp(startCanvas.X, 0, maxScroll), 0)'),
+    ("soltar o botao nao encerra o arrasto",
+     '\t\t\t\tdragging = false\n\t\t\tend)',
+     '\t\t\tend)'),
+    ("canvas nao acompanha o conteudo",
+     '\t\t\tTop.CanvasSize = UDim2.fromOffset(UIListLayout.AbsoluteContentSize.X, 0)',
+     '\t\t\tTop.CanvasSize = UDim2.fromOffset(0, 0)'),
+    ("OnToggle nao notifica ninguem",
+     '\t\t\tfor _, Listener in next, WindowArgs.ToggleListeners do\n'
+     '\t\t\t\tpcall(Listener, Value);\n'
+     '\t\t\tend;\n',
+     ''),
+    ("listener com erro derruba o Toggle",
+     '\t\t\t\tpcall(Listener, Value);',
+     '\t\t\t\tListener(Value);'),
 ]
 
 # (driver, env extra). O driver mobile precisa de MOCK_TOUCH=1 para o painel
@@ -310,6 +372,7 @@ DRIVERS = [
     ('jump_physics_test.lua', {}),
     ('enter_sound_test.lua', {}),
     ('mobile_keystrokes_test.lua', {'MOCK_TOUCH': '1'}),
+    ('menu_test.lua', {}),
 ]
 
 
@@ -332,33 +395,50 @@ def run():
         outs.append(o)
     return True, ''.join(outs)
 
-shutil.copy(SRC, BAK)
-orig = BAK.read_text()
+def check(target, mutations):
+    """Aplica cada mutacao no arquivo alvo e exige que a suite fique vermelha."""
+    bak = target.with_suffix(target.suffix + '.bak')
+    shutil.copy(target, bak)
+    orig = bak.read_text()
 
-base_ok, base_out = run()
-print(f"baseline: {'OK' if base_ok else 'FALHOU'}")
-if not base_ok:
-    print(base_out[-1500:]); sys.exit(1)
-
-detected = 0
-survived = []
-for name, old, new in MUTS:
-    if old not in orig:
-        print(f"  [SKIP] {name} (ancora nao encontrada)")
-        survived.append(name + " (ancora)")
-        continue
-    SRC.write_text(orig.replace(old, new, 1))
     ok, out = run()
-    if ok:
-        print(f"  [SOBREVIVEU] {name}")
-        survived.append(name)
-    else:
-        detected += 1
-        print(f"  [detectado] {name}")
+    print(f"baseline {target.name}: {'OK' if ok else 'FALHOU'}")
+    if not ok:
+        print(out[-1500:])
+        target.write_text(orig)
+        bak.unlink(missing_ok=True)
+        sys.exit(1)
 
-SRC.write_text(orig)
-BAK.unlink(missing_ok=True)
-print(f"\n{detected}/{len(MUTS)} mutacoes detectadas")
-if survived:
+    detected, survived = 0, []
+    for name, old, new in mutations:
+        if old not in orig:
+            print(f"  [SKIP] {name} (ancora nao encontrada)")
+            survived.append(name + " (ancora)")
+            continue
+        target.write_text(orig.replace(old, new, 1))
+        ok, _ = run()
+        if ok:
+            print(f"  [SOBREVIVEU] {name}")
+            survived.append(name)
+        else:
+            detected += 1
+            print(f"  [detectado] {name}")
+
+    target.write_text(orig)
+    bak.unlink(missing_ok=True)
+    return detected, survived
+
+
+total_detected, all_survived = 0, []
+for target, mutations in ((SRC, MUTS), (INJECT, INJECT_MUTS)):
+    d, surv = check(target, mutations)
+    total_detected += d
+    all_survived += [f"{target.name}: {n}" for n in surv]
+
+total = len(MUTS) + len(INJECT_MUTS)
+print(f"\n{total_detected}/{total} mutacoes detectadas")
+if all_survived:
     print("SOBREVIVENTES:")
-    for s in survived: print("  -", s)
+    for s in all_survived:
+        print("  -", s)
+    sys.exit(1)
