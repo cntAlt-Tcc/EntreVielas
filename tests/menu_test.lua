@@ -195,6 +195,16 @@ local function menuSounds()
     return n
 end
 
+-- A lib toca o MenuOpen dela em TODO Toggle (abrir e fechar). Com a flag
+-- ligada esse som tem que sair de cena, senao toca junto com o jingle.
+local function libMenuOpenSounds()
+    local n = 0
+    for _, s in ipairs(__M.__soundsPlayed or {}) do
+        if s.Name == "FiveSync_MenuOpen" then n = n + 1 end
+    end
+    return n
+end
+
 -- O id importa: um som mudo ou trocado por engano passa como "tocou" se o
 -- teste so contar chamadas.
 local function menuSoundId()
@@ -205,13 +215,17 @@ end
 
 if Window and flag then
     local before = menuSounds()
+    local libBefore = libMenuOpenSounds()
     Window:Toggle(false)
     Window:Toggle(true)
     __ok("menu: desligado nao toca", menuSounds() == before,
         tostring(menuSounds()) .. " vs " .. tostring(before))
+    __ok("menu: desligado mantem o som da lib", libMenuOpenSounds() > libBefore,
+        tostring(libMenuOpenSounds()) .. " vs " .. tostring(libBefore))
 
     -- Ligado: cada abertura toca uma vez; fechar nao toca.
     flag:SetValue(true)
+    local libAfterFlag = libMenuOpenSounds()
     Window:Toggle(false)
     __ok("menu: fechar nao toca mesmo ligado", menuSounds() == before,
         tostring(menuSounds()))
@@ -220,14 +234,28 @@ if Window and flag then
     __ok("menu: ligado toca ao abrir", menuSounds() == before + 1,
         tostring(menuSounds()))
 
+    -- O bug: os dois sons tocavam juntos. Com a flag ligada a lib fica muda.
+    __ok("menu: ligado silencia o MenuOpen da lib",
+        libMenuOpenSounds() == libAfterFlag,
+        tostring(libMenuOpenSounds()) .. " vs " .. tostring(libAfterFlag))
+
     local id = menuSoundId()
-    __ok("menu: som do menu tem o id do seletor",
-        id ~= nil and id:find("92972986635552") ~= nil, tostring(id))
+    __ok("menu: som do menu usa o jingle de entrada",
+        id ~= nil and id:find("18362692980") ~= nil, tostring(id))
 
     Window:Toggle(false)
     Window:Toggle(true)
     __ok("menu: toca a cada abertura", menuSounds() == before + 2,
         tostring(menuSounds()))
+
+    -- Desligar a flag devolve o som padrao da lib.
+    flag:SetValue(false)
+    local libRestored = libMenuOpenSounds()
+    Window:Toggle(false)
+    Window:Toggle(true)
+    __ok("menu: desligar a flag devolve o MenuOpen da lib",
+        libMenuOpenSounds() > libRestored,
+        tostring(libMenuOpenSounds()) .. " vs " .. tostring(libRestored))
 end
 
 -- Rodape: o tempo de key so existe quando um keysystem externo publica

@@ -2250,6 +2250,19 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer or Players.LocalPlayerAdded:Wait()
 local Camera = workspace.CurrentCamera
 
+-- `Camera` e um upvalue usado pelo Aimbot, pelo Silent Aim e pela whitelist. O
+-- Roblox recria `workspace.CurrentCamera` no respawn (e alguns jogos trocam de
+-- camera em cutscene/espectador), entao guardar a referencia do load deixava
+-- todo mundo mirando por uma camera morta: `WorldToViewportPoint` num Instance
+-- destruido estoura, a selecao de alvo e engolida pelo pcall e a mira fica
+-- travada na ultima posicao valida -- o classico "funcionou no primeiro tiro e
+-- depois parou". Reatribuir o upvalue mantem uma unica referencia no arquivo
+-- inteiro, sem trocar cada uso por workspace.CurrentCamera.
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    local current = workspace.CurrentCamera
+    if current then Camera = current end
+end)
+
 
 -- // Configurações Globais
 getgenv().Aimbot_Ativo = false
@@ -3466,6 +3479,12 @@ getgenv().Vsync_SilentAim = {
     -- Selecao de alvo exposta para o teste exercitar os filtros sem hook.
     UpdateTarget = SA_UpdateTarget,
     GetTargetPart = function() return SA_TargetPart end,
+    -- Estado do hook, para o teste provar que ele esta instalado e que o alvo
+    -- continua fresco entre tiros (o bug era o hook morrer depois do primeiro).
+    IsHooked = function() return SA_NamecallHooked end,
+    SetActive = SA_SetActive,
+    UpdateHooks = SA_UpdateHooks,
+    Methods = SA_Methods,
 }
 end
 
@@ -7481,6 +7500,16 @@ local KeystrokesTab = GuiContainer:DrawTab({
         Flag = "KS_CorMousePressionado", Name = "Cor do Mouse Pressionado", Default = KSState.MousePressedColor,
         Callback = function(c) KSState.MousePressedColor = c; SaveKS() end
     })
+    KSColors:AddColorPicker({
+        Flag = "KS_CorTexto", Name = "Cor da Letra", Default = KSState.TextColor,
+        Callback = function(c)
+            KSState.TextColor = c
+            for _, d in pairs(Keystrokes.Keys) do
+                if d.Label then d.Label.TextColor3 = c end
+            end
+            SaveKS()
+        end
+    })
 
     getgenv().Vsync_Keystrokes = Keystrokes
 end)()
@@ -7785,10 +7814,19 @@ Settings:AddToggle({
     end,
 })
 
--- Toca o som de selecao (o mesmo do seletor lite/full) toda vez que o menu
--- abre. A lib ja toca o MenuOpen; este e um som a parte, com flag propria,
--- para quem quer o "confirm" a cada abertura.
+-- Toca o jingle de entrada (o mesmo do seletor lite/full) toda vez que o menu
+-- abre, em vez do MenuOpen padrao da lib -- por isso o MenuOpen e silenciado
+-- enquanto a flag esta ligada. Sem silenciar, os dois tocavam juntos.
 local MenuOpenSound = false
+local DefaultMenuOpen = FiveSync.Sounds.MenuOpen
+
+local function ApplyMenuOpenSound()
+    if MenuOpenSound then
+        FiveSync.Sounds.MenuOpen = nil
+    else
+        FiveSync.Sounds.MenuOpen = DefaultMenuOpen
+    end
+end
 
 Settings:AddToggle({
     Flag = "Settings_MenuOpenSound",
@@ -7796,12 +7834,13 @@ Settings:AddToggle({
     Default = false,
     Callback = function(v)
         MenuOpenSound = v;
+        ApplyMenuOpenSound()
     end,
 })
 
 Window:OnToggle(function(open)
     if open and MenuOpenSound then
-        FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://92972986635552")
+        FiveSync:_PlaySound("MenuOpenSelect", "rbxassetid://18362692980")
     end
 end)
 

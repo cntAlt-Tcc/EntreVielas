@@ -274,6 +274,16 @@ instMeta.__newindex = function(self, k, v)
     rawget(self, "_props")[k] = v
 end
 instMeta.methods = {}
+
+-- No Roblox toda Instance tem __namecall na metatable, e e isso que
+-- hookmetamethod(game, "__namecall", ...) substitui (devolvendo o antigo).
+-- Sem um valor inicial o script le `old == nil` e conclui que a instalacao
+-- falhou, entao o Silent Aim nunca hookava nada no mock.
+instMeta.__baseNamecall = function(self, ...)
+    local method = M.__ncStack[#M.__ncStack]
+    return M.__dispatchNamecall(self, method, ...)
+end
+instMeta.__namecall = instMeta.__baseNamecall
 local methods = instMeta.methods
 
 -- Sound: o painel de keystrokes toca um som por tecla. Sem Play/Stop no mock
@@ -599,6 +609,20 @@ RunService.Stepped = {
 M.connections = {}
 -- Dispara as conexoes de um loop do RunService. Sem isso um teste de FPS nao
 -- tem como avancar o tempo: RenderStepped nao passa por __drain.
+-- Troca uma propriedade e dispara o GetPropertyChangedSignal dela.
+-- Explicito (e nao no __newindex) porque disparar em TODA escrita re-entra na
+-- construcao da UI: a lib escreve Size/Position/Text enquanto cria os paineis e
+-- o handler roda no meio do set, derrubando 15 assercoes de outros drivers.
+-- Um teste que precisa do sinal (ex.: CurrentCamera recriada no respawn) chama
+-- isto em vez de atribuir direto.
+M.__setProperty = function(inst, prop, value)
+    rawget(inst, "_props")[prop] = value
+    local rec = M.__signals[tostring(inst) .. ":" .. tostring(prop)]
+    if rec then
+        for _, fn in ipairs(rec.fns) do fn() end
+    end
+end
+
 M.__step = function(name, dt)
     for _, c in ipairs(M.connections) do
         if c.name == name then
@@ -634,6 +658,32 @@ local PlayersSvc = services["Players"]
 local workspace = Instance.new("Workspace")
 workspace.Name = "Workspace"
 workspace.CurrentCamera = camera
+
+-- Raycast de verdade: devolve um resultado deterministico e registra cada
+-- chamada, para o teste do Silent Aim provar que a DIRECAO enviada mudou.
+-- Errar devolve nil, como no Roblox -- devolver uma tabela sempre fazia o wall
+-- check (`not res`) falhar em toda parede inexistente e o alvo nunca era aceito.
+--
+-- A chamada passa pelo __namecall hook quando um esta instalado, mesmo quando
+-- quem chama e o proprio script (o wall check). E o que acontece num executor:
+-- hookmetamethod tira o metodo de TODAS as instancias, sem distinguir o autor.
+-- Ignorar isso no mock escondia a auto-intercepcao do Silent Aim.
+M.__raycasts = {}
+M.__raycastHits = {}
+local function rawRaycast(origin, direction)
+    local hit = M.__raycastHits[#M.__raycasts]
+    if not hit then return nil end
+    return { Instance = hit.Instance or nil, Position = origin + direction,
+             Distance = 1, Normal = Vector3.new(0, 1, 0) }
+end
+M.__rawRaycast = rawRaycast
+workspace.Raycast = function(_, origin, direction, params)
+    if M.__namecallHook and not M.__inNamecall then
+        return M.namecall(workspace, "Raycast", origin, direction, params)
+    end
+    M.__raycasts[#M.__raycasts + 1] = { origin = origin, direction = direction, params = params }
+    return rawRaycast(origin, direction)
+end
 
 local game = Instance.new("Game")
 game.Name = "Game"
@@ -910,6 +960,122 @@ warn = function(...)
     for i = 1, select('#', ...) do parts[i] = tostring((select(i, ...))) end
     M.__warnings = M.__warnings or {}
     table.insert(M.__warnings, table.concat(parts, ' '))
+end
+
+-- ===== executor: namecall / hooks =====
+-- O Silent Aim redireciona tiros hookando `__namecall` em `game` e lendo o
+-- metodo corrente com getnamecallmethod(). Sem essa emulacao o hook nunca era
+-- exercitado: nenhum driver passava uma chamada de tiro por baixo dele, entao
+-- o bug "so funciona nos primeiros tiros" passava com a suite toda verde.
+--
+-- O Luau do CLI (upstream, fora do Roblox) NAO chama __namecall em `obj:Metodo()`
+-- -- so o Luau do Roblox faz. Por isso a emulacao e explicita: M.namecall()
+-- empilha o metodo, entrega a chamada ao hook instalado (que e o que o executor
+-- faz) e, sem hook, despacha direto para o metodo real.
+M.__ncStack = {}
+M.__namecallHook = nil
+
+local rawType = type
+local Ray, RaycastParams
+
+typeof = function(v)
+    if rawType(v) ~= "table" then return rawType(v) end
+    local mt = getmetatable(v)
+    if mt == instMeta then return "Instance" end
+    if mt == Ray then return "Ray" end
+    if mt == RaycastParams then return "RaycastParams" end
+    if mt == Vector3 then return "Vector3" end
+    if mt == Vector2 then return "Vector2" end
+    if mt == CFrame then return "CFrame" end
+    if mt == Color3 then return "Color3" end
+    -- EnumItem no mock e uma tabela pura (sem metatable), marcada por EnumType.
+    if rawget(v, "EnumType") ~= nil then return "EnumItem" end
+    return "table"
+end
+
+-- Ray/RaycastParams: os tipos que SA_ValidateArgs compara. Sem eles o filtro
+-- de argumentos rejeitava toda chamada e o redirecionamento nunca acontecia.
+Ray = {}
+Ray.__index = Ray
+function Ray.new(origin, direction)
+    return setmetatable({ Origin = origin, Direction = direction }, Ray)
+end
+M.Ray = Ray
+
+RaycastParams = {}
+RaycastParams.__index = RaycastParams
+function RaycastParams.new()
+    return setmetatable({ FilterType = nil, FilterDescendantsInstances = {} }, RaycastParams)
+end
+M.RaycastParams = RaycastParams
+
+-- getnamecallmethod: topo da pilha que M.namecall empilha. E o mesmo contrato
+-- do executor (devolve o metodo da chamada em curso).
+getnamecallmethod = function()
+    return M.__ncStack[#M.__ncStack]
+end
+
+newcclosure = function(fn) return fn end
+checkcaller = function() return false end
+
+-- hookmetamethod: troca o metametodo na metatable informada e devolve o antigo.
+-- E o que SA_InstallMeta/SA_RestoreMeta usam; devolver o antigo e essencial,
+-- senao o hook nao tem como repassar a chamada original.
+hookmetamethod = function(obj, name, fn)
+    local mt = getmetatable(obj)
+    if mt == nil then error("hookmetamethod: object has no metatable", 2) end
+    local old = rawget(mt, name)
+    rawset(mt, name, fn)
+    if name == "__namecall" then M.__namecallHook = fn end
+    return old
+end
+
+-- Ghost Mode: getrawmetatable + setreadonly. setreadonly e no-op porque o Luau
+-- CLI nao trava metatables; o caminho do Ghost Mode continua exercitavel.
+getrawmetatable = function(o) return getmetatable(o) end
+setreadonly = function() end
+
+-- Dispatcher real: resolve o metodo como `obj:Metodo()` faria. O hook so troca
+-- a direcao do tiro e cai aqui para o resto da chamada.
+M.__dispatchNamecall = function(self, method, ...)
+    local fn = rawget(instMeta.methods, method)
+    if rawType(fn) ~= "function" then
+        local p = rawget(self, "_props")
+        fn = p and p[method]
+    end
+    if rawType(fn) ~= "function" then
+        error("attempt to call missing method '" .. tostring(method) .. "'", 2)
+    end
+    return fn(self, ...)
+end
+
+-- Equivalente ao `obj:Metodo(...)` do Roblox: empilha o metodo (para
+-- getnamecallmethod), passa pelo hook se houver um instalado, e despacha.
+M.namecall = function(obj, method, ...)
+    local stack = M.__ncStack
+    stack[#stack + 1] = method
+    local ok, res
+    local hook = M.__namecallHook
+    M.__inNamecall = true
+    if hook then
+        ok, res = pcall(hook, obj, ...)
+    else
+        ok, res = pcall(M.__dispatchNamecall, obj, method, ...)
+    end
+    M.__inNamecall = false
+    stack[#stack] = nil
+    if not ok then error(res, 0) end
+    return res
+end
+
+-- Instala/remove o hook de namecall no mock pelo mesmo caminho que o script usa
+-- (hookmetamethod em `game`), para o teste poder conferir instalacao/restauracao.
+M.__installNamecallHook = function(fn)
+    hookmetamethod(game, "__namecall", fn)
+end
+M.__restoreNamecallHook = function()
+    M.__namecallHook = nil
+    rawset(getmetatable(game), "__namecall", instMeta.__baseNamecall)
 end
 
 return M
