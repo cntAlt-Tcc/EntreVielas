@@ -63,7 +63,7 @@ if SCRIPT_NAME == 'Script/A':
                 'ESP_SetEnabled', 'ChamsGet', 'ChamsDestroy', 'ESP_HideAll',
                 'DrawGlow', 'CollectGlowSegs', 'HideList', 'GlowSegs',
                 'ChamsNeon', 'ESP_TeamColor', 'ESP_SafeColor', 'ESP_SafeAlpha',
-                'ESP_Cache']
+                'ESP_Cache', 'INV']
     present = [x for x in esp_syms
                if _re.search(r'(^|\n)(local\s+)?function\s+%s\s*\(|\b%s\s*=' % (x, x), main)]
     main += '\n__M.ESP = {\n' + ''.join(

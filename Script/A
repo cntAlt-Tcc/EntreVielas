@@ -4426,6 +4426,11 @@ local Config = {
     Chams = { Enabled = false, Fill = true, FillColor = Color3.fromRGB(255, 255, 255), FillTransparency = 0.5,
               Outline = true, OutlineColor = Color3.fromRGB(255, 255, 255), OutlineTransparency = 0,
               DepthMode = "AlwaysOnTop", RGB = true, Team = true, Glow = false, GlowIntensity = 1 },
+    -- Inventário: ícones das Tools do jogador desenhados lado a lado sob a box.
+    -- `Color` é o tom aplicado sobre o ícone (branco = arte original).
+    Inventory = { Enabled = false, Size = 28, Spacing = 4, Transparency = 0, MaxIcons = 12,
+                  Color = Color3.fromRGB(255, 255, 255),
+                  Background = false, BackgroundColor = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.5 },
     Rainbow = { Enabled = false, Speed = 0.05 },
     -- Team Color: cada elemento usa a cor do time do jogador em vez da cor fixa.
     -- TeamRGB anima dentro da faixa daquele matiz (verde -> vários tons de
@@ -4797,6 +4802,247 @@ local function ChamsDestroy(data)
     data.Chams = nil
 end
 
+local INV = (function()
+-- `Drawing` não tem tipo "Image": a única forma de mostrar a textura de uma
+-- Tool é uma ImageLabel. Ela vai num BillboardGui preso ao HumanoidRootPart,
+-- com o offset logo abaixo dos pés — o mesmo ponto que o Box usa como base —
+-- então o ícone acompanha o personagem sem precisar reprojetar por frame.
+--
+-- Só a lista de Tools muda a estrutura; posição/tamanho/cor são reaplicados a
+-- cada sync porque vêm dos sliders.
+--
+-- Envolvido numa função por causa do orçamento de 200 locais por função no
+-- Luau: como bloco solto, estes locais dividiam o escopo do chunk.
+local INV_MAX_SLOTS = 12
+
+local InvFolder = nil
+local function InvParent()
+    if InvFolder and InvFolder.Parent then return InvFolder end
+    -- Mesmo motivo do chams: negar escrita no CoreGui não pode derrubar o frame.
+    local ok, folder = pcall(function()
+        local holder = (gethui and gethui()) or game:GetService("CoreGui")
+        local f = Instance.new("Folder")
+        f.Name = "EntreVielas_Inventory"
+        f.Parent = holder
+        return f
+    end)
+    if not ok then return nil end
+    InvFolder = folder
+    return folder
+end
+
+-- Tools do jogador: a equipada primeiro (é a que ele está usando agora), depois
+-- o resto da mochila na ordem do jogo.
+local function InvTools(player, char)
+    local list, seen = {}, {}
+    local cap = math.clamp(tonumber(Config.Inventory.MaxIcons) or INV_MAX_SLOTS, 1, INV_MAX_SLOTS)
+    local function push(tool)
+        if not tool or seen[tool] or #list >= cap then return end
+        seen[tool] = true
+        list[#list + 1] = tool
+    end
+    push(char and char:FindFirstChildOfClass("Tool"))
+    local pack = player and player:FindFirstChildOfClass("Backpack")
+    if pack then
+        for _, t in ipairs(pack:GetChildren()) do
+            if t:IsA("Tool") then push(t) end
+        end
+    end
+    return list
+end
+
+-- Assinatura da lista: reconstruir os slots a cada frame (ou a cada 0.1s) seria
+-- criar e destruir instâncias sem necessidade; nome + textura bastam para saber
+-- se algo mudou de verdade.
+local function InvSignature(tools)
+    local parts = {}
+    for i = 1, #tools do
+        parts[i] = tostring(tools[i].Name) .. "\1" .. tostring(tools[i].TextureId)
+    end
+    return table.concat(parts, "\2")
+end
+
+-- Cria o BillboardGui preguiçosamente: quem nunca ligou o inventário não paga
+-- por ele, e um jogador sem Tool não chega a criar instância nenhuma.
+local function InvEnsure(data)
+    local inv = data.Inv
+    if inv.Gui and inv.Gui.Parent then return inv end
+    local parent = InvParent()
+    if not parent then return nil end
+
+    local ok = pcall(function()
+        local gui = Instance.new("BillboardGui")
+        gui.Name = "EV_Inventory"
+        gui.AlwaysOnTop = true
+        gui.LightInfluence = 0
+        gui.ResetOnSpawn = false
+        gui.Parent = parent
+
+        local root = Instance.new("Frame")
+        root.Name = "Icons"
+        root.BackgroundTransparency = 1
+        root.BorderSizePixel = 0
+        root.Size = UDim2.fromScale(1, 1)
+        root.Parent = gui
+
+        local layout = Instance.new("UIListLayout")
+        layout.FillDirection = Enum.FillDirection.Horizontal
+        layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+        layout.VerticalAlignment = Enum.VerticalAlignment.Center
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.Parent = root
+
+        inv.Gui, inv.Root, inv.Layout = gui, root, layout
+    end)
+    if not ok then return nil end
+    return inv
+end
+
+-- Slot: Frame com ImageLabel (textura) e TextLabel (inicial do nome). A arte
+-- nem sempre existe: muita Tool não define TextureId, e um slot vazio seria
+-- pior que mostrar a letra.
+local function InvSlot(inv, i)
+    local slot = inv.Slots[i]
+    if slot then return slot end
+    local ok, created = pcall(function()
+        local frame = Instance.new("Frame")
+        frame.Name = "Slot" .. i
+        frame.LayoutOrder = i
+        frame.BorderSizePixel = 0
+        frame.ClipsDescendants = true
+        frame.Parent = inv.Root
+
+        local img = Instance.new("ImageLabel")
+        img.Name = "Icon"
+        img.BackgroundTransparency = 1
+        img.Size = UDim2.fromScale(1, 1)
+        img.ScaleType = Enum.ScaleType.Fit
+        img.Visible = false
+        img.Parent = frame
+
+        local txt = Instance.new("TextLabel")
+        txt.Name = "Fallback"
+        txt.BackgroundTransparency = 1
+        txt.Size = UDim2.fromScale(1, 1)
+        txt.Font = Enum.Font.GothamBold
+        txt.TextColor3 = Color3.fromRGB(255, 255, 255)
+        txt.TextScaled = true
+        txt.Visible = false
+        txt.Parent = frame
+
+        return { Frame = frame, Image = img, Text = txt }
+    end)
+    if not ok then return nil end
+    inv.Slots[i] = created
+    return created
+end
+
+local function InvHide(data)
+    local inv = data.Inv
+    if inv and inv.Gui and inv.Gui.Enabled ~= false then inv.Gui.Enabled = false end
+end
+
+local function InvDestroy(data)
+    local inv = data.Inv
+    if not inv then return end
+    if inv.Gui then pcall(function() inv.Gui:Destroy() end) end
+    data.Inv = { Slots = {}, Sig = nil }
+end
+
+-- Sincroniza o inventário de um jogador visível. `hrp`/`hum` já foram
+-- resolvidos no render, então aqui só resta montar os slots e reposicionar.
+local function InvRender(data, player, char, hrp, hum)
+    local cfg = Config.Inventory
+    if not cfg.Enabled then
+        InvHide(data)
+        return
+    end
+
+    local tools = InvTools(player, char)
+    if #tools == 0 then
+        InvHide(data)
+        return
+    end
+
+    local inv = InvEnsure(data)
+    if not inv then return end
+
+    local sig = InvSignature(tools)
+    if inv.Sig ~= sig then
+        for i = 1, #tools do
+            local slot = InvSlot(inv, i)
+            if slot then
+                local tool = tools[i]
+                local tex = tool.TextureId
+                if tex and tex ~= "" then
+                    slot.Image.Image = tex
+                    slot.Image.Visible = true
+                    slot.Text.Visible = false
+                else
+                    -- Sem textura: primeira letra do nome, para o slot não ficar
+                    -- vazio (o jogador reconhece a arma pelo nome).
+                    local n = tostring(tool.Name)
+                    slot.Text.Text = n:sub(1, 1):upper()
+                    slot.Text.Visible = true
+                    slot.Image.Visible = false
+                end
+            end
+        end
+        -- Slots que sobraram de uma lista maior ficam escondidos, nunca
+        -- destruídos: a próxima troca de arma reusa o mesmo slot.
+        for i = #tools + 1, #inv.Slots do
+            local slot = inv.Slots[i]
+            if slot then slot.Frame.Visible = false end
+        end
+        inv.Sig = sig
+    end
+
+    local size = math.max(8, tonumber(cfg.Size) or 28)
+    local spacing = math.max(0, tonumber(cfg.Spacing) or 4)
+    local n = #tools
+    local totalW = n * size + (n - 1) * spacing
+
+    -- Segue a convenção do resto do ESP: o valor do slider vai direto para
+    -- Transparency (sem inverter), então "Transparência" significa o mesmo em
+    -- todos os elementos.
+    local alpha = ESP_SafeAlpha(cfg.Transparency, 1)
+    local tint = ESP_SafeColor(cfg.Color)
+    local bgOn = cfg.Background
+    local bgColor = ESP_SafeColor(cfg.BackgroundColor, Color3.new(0, 0, 0))
+    local bgAlpha = ESP_SafeAlpha(cfg.BackgroundTransparency, 0.5)
+
+    SetIf(inv.Layout, "Padding", UDim.new(0, spacing))
+    SetIf(inv.Gui, "Size", UDim2.fromOffset(totalW, size))
+    -- Abaixo dos pés: mesma conta que o `footPos` do Box usa, para o ícone
+    -- nascer logo embaixo da caixa em vez de flutuar no meio da perna.
+    SetIf(inv.Gui, "StudsOffsetWorldSpace",
+        Vector3.new(0, -((hum.HipHeight or 0) + (hrp.Size.Y / 2) + 1.2), 0))
+    if inv.Gui.Adornee ~= hrp then inv.Gui.Adornee = hrp end
+
+    for i = 1, n do
+        local slot = InvSlot(inv, i)
+        if slot then
+            local f = slot.Frame
+            if not f.Visible then f.Visible = true end
+            SetIf(f, "Size", UDim2.fromOffset(size, size))
+            SetIf(f, "BackgroundTransparency", bgOn and bgAlpha or 1)
+            if bgOn then SetIf(f, "BackgroundColor3", bgColor) end
+            if slot.Image.Visible then
+                SetIf(slot.Image, "ImageColor3", tint)
+                SetIf(slot.Image, "ImageTransparency", alpha)
+            else
+                SetIf(slot.Text, "TextColor3", tint)
+                SetIf(slot.Text, "TextTransparency", alpha)
+            end
+        end
+    end
+
+    if not inv.Gui.Enabled then inv.Gui.Enabled = true end
+end
+
+return { Render = InvRender, Hide = InvHide, Destroy = InvDestroy, Tools = InvTools }
+end)()
+
 -- Esconde uma lista de Drawings sem reescrever Visible quando já está escondido
 -- (evita trabalho no estado estável, quando nada está sendo desenhado).
 local function HideList(list)
@@ -4863,6 +5109,8 @@ local function ClearESP(player)
             if data.Arrow then data.Arrow.Visible = false; data.Arrow:Remove() end
             if data.Circle3D then for _, l in pairs(data.Circle3D) do l.Visible = false; l:Remove() end end
             if data.Circle3DFill then for _, q in pairs(data.Circle3DFill) do q.Visible = false; q:Remove() end end
+            -- Remove o inventário (BillboardGui + slots) junto com o resto.
+            INV.Destroy(data)
         end)
         ESP_Cache[player] = nil
     end
@@ -4882,6 +5130,8 @@ local function InitPlayerESP(player)
         ArrowSegs = { {}, {}, {} },
         -- Contorno do retângulo da barra de vida, para o brilho dela.
         LifeSegs = { {}, {}, {}, {} },
+        -- Inventário: slots do BillboardGui, criados só quando há Tool.
+        Inv = { Slots = {}, Sig = nil },
     }
     
     -- Criar 8 linhas para suportar tanto Full quanto Corner
@@ -5199,6 +5449,7 @@ local function HideData(data)
     HideList(data.Circle3DFill)
     if data.Chams and data.Chams.Enabled then data.Chams.Enabled = false end
     for _, store in pairs(data.Glow or {}) do HideList(store) end
+    INV.Hide(data)
 end
 
 local function ESP_HideAll()
@@ -5407,6 +5658,11 @@ local function ESP_Render()
         elseif data.Chams then
             ChamsDestroy(data)
         end
+
+        -- Inventário: ícones das Tools abaixo dos pés. Chamado como statement
+        -- único para não gastar registradores do ESP_Render (que é o pico do
+        -- chunk); toda a lógica e os locais ficam do lado de dentro.
+        INV.Render(data, player, char, hrp, hum)
 
         if Config.Box.Enabled then
             DrawESPBox(data, Config.Box.Type, char, x, y, width, height, pBox, pFill, rainbowColor)
@@ -5790,6 +6046,27 @@ SecInfo:AddSlider({
     Callback = function(v) Config.Life.GlowIntensity = v end });
 AddEffects(SecInfo, Config.Info, { team = "SecTeam_Texto", rgb = "SecRGB_RGBnoTexto",
     glow = "SecInfo_Brilho", glowInt = "SecInfo_IntensidadeBrilho" });
+
+-- Seção Inventário ESP (ícones das armas lado a lado, abaixo dos pés)
+local SecInv = Tab:DrawSection({ Name = "Inventário ESP", Position = 'left' });
+SecInv:AddToggle({
+    Flag = "SecInv_AtivarInventario", Name = "Ativar Inventário", Callback = function(v) Config.Inventory.Enabled = v end }).Link:AddColorPicker({
+    Flag = "SecInv_Cor", Default = Config.Inventory.Color, Callback = function(v) Config.Inventory.Color = v end });
+SecInv:AddSlider({
+    Flag = "SecInv_Tamanho", Name = "Tamanho do Ícone", Min = 12, Max = 64, Default = 28,
+    Callback = function(v) Config.Inventory.Size = v end });
+SecInv:AddSlider({
+    Flag = "SecInv_Espaamento", Name = "Espaçamento", Min = 0, Max = 20, Default = 4,
+    Callback = function(v) Config.Inventory.Spacing = v end });
+SecInv:AddSlider({
+    Flag = "SecInv_Transparencia", Name = "Transparência", Min = 0, Max = 1, Default = 0, Round = 2,
+    Callback = function(v) Config.Inventory.Transparency = v end });
+SecInv:AddToggle({
+    Flag = "SecInv_Fundo", Name = "Fundo do Ícone", Default = false, Callback = function(v) Config.Inventory.Background = v end }).Link:AddColorPicker({
+    Flag = "SecInv_CorFundo", Default = Config.Inventory.BackgroundColor, Callback = function(v) Config.Inventory.BackgroundColor = v end });
+SecInv:AddSlider({
+    Flag = "SecInv_TranspFundo", Name = "Transp. Fundo", Min = 0, Max = 1, Default = 0.5, Round = 2,
+    Callback = function(v) Config.Inventory.BackgroundTransparency = v end });
 
 -- Seção Seta ESP (triângulo na cabeça do alvo)
 local SecArrow = Tab:DrawSection({ Name = "Seta ESP", Position = 'left' });
