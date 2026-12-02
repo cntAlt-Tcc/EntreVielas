@@ -96,6 +96,54 @@ local raw = M.__raycasts[1]
 __ok("SA: desligado nao redireciona",
     raw ~= nil and raw.direction == FORWARD, tostring(raw and raw.direction))
 
+-- ===== wall check nao pode ser interceptado pelo proprio hook =====
+-- O hook de __namecall cobre o script inteiro, inclusive o wall check, que
+-- chama workspace:Raycast. Redirecionado, o raio vira 1000 studs, atravessa o
+-- alvo (excluido do filtro) e acerta o que estiver atras -> alvo valido
+-- rejeitado. Este e o caso do DEFAULT do script (Nearest + wall check).
+for k in pairs(SA.Methods) do SA.Methods[k] = false end
+SA.Methods.Raycast = true
+SA.SetActive(false)
+
+local wall = Instance.new("Part")
+wall.Name = "ParedeAtrasDoAlvo"
+
+-- Geometria de mapa real: o raio do wall check vai da camera ate o alvo
+-- (5 studs) e nao alcanca a parede; o raio redirecionado (1000) atravessa.
+local savedRaycast = workspace.Raycast
+workspace.Raycast = function(self, o, d, params)
+    if M.__namecallHook and not M.__inNamecall then
+        return M.namecall(workspace, "Raycast", o, d, params)
+    end
+    M.__raycasts[#M.__raycasts + 1] = { origin = o, direction = d, params = params }
+    local u, reach = d.Unit, d.Magnitude
+    if u.Z > 0.9 and reach > 55 then
+        return { Instance = wall, Position = o + u * 55, Distance = 55, Normal = Vector3.new(0, 0, -1) }
+    end
+    return nil
+end
+
+GENV.SilentAim_TargetPart = "Nearest"
+GENV.SilentAim_WallCheck = true
+SA.SetActive(true)
+
+local acq, redir = 0, 0
+for i = 1, 20 do
+    M.__step("RenderStepped", 1 / 60)
+    if SA.GetTargetPart() == head then acq = acq + 1 end
+    M.__raycasts = {}
+    pcall(function()
+        M.namecall(workspace, "Raycast", ORIGIN, FORWARD, M.RaycastParams.new())
+    end)
+    local r = M.__raycasts[1]
+    if r and r.direction.Unit.Z > 0.9 then redir = redir + 1 end
+end
+__ok("SA: default Nearest acerta o alvo com wall check", acq == 20, tostring(acq))
+__ok("SA: default Nearest redireciona todos os tiros", redir == 20, tostring(redir))
+
+workspace.Raycast = savedRaycast
+wall:Destroy()
+
 -- ===== camera recriada (respawn / ADS / cutscene) =====
 -- Segunda causa do "funciona 1-2 vezes e para": o Roblox recria
 -- workspace.CurrentCamera no respawn, e varios jogos trocam de camera em ADS,

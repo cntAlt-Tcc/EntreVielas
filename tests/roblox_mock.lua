@@ -297,6 +297,34 @@ function methods:Play()
 end
 function methods:Stop() end
 
+-- Hierarquia de classes do Roblox (subconjunto que o script consulta).
+-- `IsA` compara com a classe exata no mock, mas no Roblox e uma checagem de
+-- ancestralidade: `Head:IsA("BasePart")` e true mesmo com ClassName "Part".
+-- Sem isso, todo caminho que filtra por BasePart (a busca "Nearest" do Silent
+-- Aim, que e o default) era descartado no teste.
+local CLASS_PARENTS = {
+    Part = { "BasePart", "PVInstance", "Instance" },
+    MeshPart = { "BasePart", "PVInstance", "Instance" },
+    Humanoid = { "Instance" },
+    Model = { "PVInstance", "Instance" },
+    Camera = { "Instance" },
+    Tool = { "BackpackItem", "Instance" },
+    Backpack = { "Instance" },
+    Folder = { "Instance" },
+    Player = { "Instance" },
+    Workspace = { "Instance" },
+    Sound = { "Instance" },
+    Mouse = { "Instance" },
+}
+local function classIsA(className, cls)
+    if className == cls then return true end
+    for _, parent in ipairs(CLASS_PARENTS[className] or {}) do
+        if parent == cls then return true end
+    end
+    return false
+end
+M.__classIsA = classIsA
+
 function methods:FindFirstChild(name)
     for _, c in ipairs(rawget(self, "_children")) do if c.Name == name then return c end end
 end
@@ -304,7 +332,9 @@ function methods:FindFirstChildOfClass(cls)
     for _, c in ipairs(rawget(self, "_children")) do if c.ClassName == cls then return c end end
 end
 function methods:FindFirstChildWhichIsA(cls)
-    for _, c in ipairs(rawget(self, "_children")) do if c.ClassName == cls then return c end end
+    for _, c in ipairs(rawget(self, "_children")) do
+        if classIsA(c.ClassName, cls) then return c end
+    end
 end
 function methods:GetChildren() return rawget(self, "_children") end
 function methods:GetDescendants()
@@ -378,7 +408,7 @@ function methods:FindFirstChildOfClass(cls)
     end
 end
 function methods:FindFirstAncestor() return nil end
-function methods:IsA(cls) return rawget(self, "ClassName") == cls end
+function methods:IsA(cls) return classIsA(rawget(self, "ClassName"), cls) end
 function methods:GetChildren() return rawget(self, "_children") end
 function methods:GetDescendants() return rawget(self, "_children") end
 function methods:Destroy() self.Parent = nil end
