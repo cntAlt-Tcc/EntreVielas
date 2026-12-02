@@ -381,7 +381,7 @@ function methods:FindFirstAncestor() return nil end
 function methods:IsA(cls) return rawget(self, "ClassName") == cls end
 function methods:GetChildren() return rawget(self, "_children") end
 function methods:GetDescendants() return rawget(self, "_children") end
-function methods:Destroy() rawget(self, "_props").Parent = nil end
+function methods:Destroy() self.Parent = nil end
 function methods:ClearAllChildren() rawset(self, "_children", {}) end
 function methods:GetAttribute(k) return rawget(self, "_attrs")[k] end
 function methods:SetAttribute(k, v) rawget(self, "_attrs")[k] = v end
@@ -417,6 +417,13 @@ function Instance.new(cls, parent)
         -- No Roblox o DepthMode nasce AlwaysOnTop. E por isso que atribuir
         -- nil nele (enum inexistente) estoura em vez de passar calado.
         o._props.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    elseif cls == "BillboardGui" then
+        -- Adornee nulo = o BillboardGui nao aparece. Nasce Enabled, como no
+        -- Roblox; o codigo desliga explicitamente quando nao ha o que mostrar.
+        o._props.Enabled = true
+        o._props.Adornee = nil
+    elseif cls == "ScreenGui" then
+        o._props.Enabled = true
     end
     return o
 end
