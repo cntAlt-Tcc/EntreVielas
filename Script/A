@@ -2250,19 +2250,6 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer or Players.LocalPlayerAdded:Wait()
 local Camera = workspace.CurrentCamera
 
--- `Camera` e um upvalue usado pelo Aimbot, pelo Silent Aim e pela whitelist. O
--- Roblox recria `workspace.CurrentCamera` no respawn (e alguns jogos trocam de
--- camera em cutscene/espectador), entao guardar a referencia do load deixava
--- todo mundo mirando por uma camera morta: `WorldToViewportPoint` num Instance
--- destruido estoura, a selecao de alvo e engolida pelo pcall e a mira fica
--- travada na ultima posicao valida -- o classico "funcionou no primeiro tiro e
--- depois parou". Reatribuir o upvalue mantem uma unica referencia no arquivo
--- inteiro, sem trocar cada uso por workspace.CurrentCamera.
-workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-    local current = workspace.CurrentCamera
-    if current then Camera = current end
-end)
-
 
 -- // Configurações Globais
 getgenv().Aimbot_Ativo = false
@@ -2864,16 +2851,6 @@ end
 local SA_TargetPart, SA_TargetPos = nil, nil
 local SA_ChanceOK = true
 
--- // Reentrância: chamadas que o PRÓPRIO script faz
--- O hook de `__namecall` cobre todo mundo, inclusive este arquivo. O wall check
--- chama `workspace:Raycast`, então essa chamada entra no hook e era
--- redirecionada para o alvo: o raio vira 1000 studs, atravessa o alvo (que está
--- excluído do filtro) e acerta o que estiver atrás dele — rejeitando alvo
--- válido. `checkcaller()` não resolve isso: dentro de uma closure embrulhada em
--- `newcclosure` vários executores respondem false para o próprio script. A flag
--- não depende do executor.
-local SA_SelfCall = false
-
 -- // Partes válidas para a busca "Nearest"
 local SA_ValidParts = {"Head", "HumanoidRootPart", "UpperTorso", "LowerTorso"}
 
@@ -2933,15 +2910,12 @@ end
 
 local function SA_CheckWall(targetPos, otherChar)
     if not SA_WallCheckActive() then return true end
-    -- Marca a chamada como nossa antes de entrar no hook (ver SA_SelfCall).
-    SA_SelfCall = true
     local ok, res = pcall(function()
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
         params.FilterDescendantsInstances = { LocalPlayer.Character, otherChar }
         return workspace:Raycast(Camera.CFrame.Position, targetPos - Camera.CFrame.Position, params)
     end)
-    SA_SelfCall = false
     return ok and not res
 end
 
@@ -3177,8 +3151,6 @@ end
 -- casar com um método/alvo, senão cada :Metodo() do jogo pagaria o traceback.
 local function SA_CanRun()
     if not getgenv().SilentAim_Ativo or SA_TargetPos == nil then return false end
-    -- Chamada que este script fez (wall check): não pode ser redirecionada.
-    if SA_SelfCall then return false end
     if SA_CheckCaller and SA_CheckCaller() then return false end
     return SA_ChanceOK
 end
@@ -3494,12 +3466,6 @@ getgenv().Vsync_SilentAim = {
     -- Selecao de alvo exposta para o teste exercitar os filtros sem hook.
     UpdateTarget = SA_UpdateTarget,
     GetTargetPart = function() return SA_TargetPart end,
-    -- Estado do hook, para o teste provar que ele esta instalado e que o alvo
-    -- continua fresco entre tiros (o bug era o hook morrer depois do primeiro).
-    IsHooked = function() return SA_NamecallHooked end,
-    SetActive = SA_SetActive,
-    UpdateHooks = SA_UpdateHooks,
-    Methods = SA_Methods,
 }
 end
 
