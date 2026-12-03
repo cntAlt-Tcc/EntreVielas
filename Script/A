@@ -3149,10 +3149,13 @@ end
 -- // Checagem barata (chamada a cada namecall/index). O teste caro de
 -- "fire func" (debug.traceback) NÃO fica aqui: só roda depois de a chamada
 -- casar com um método/alvo, senão cada :Metodo() do jogo pagaria o traceback.
+-- Devolve (podeRodar, motivoDaRecusa). O motivo só serve para o diagnóstico.
 local function SA_CanRun()
-    if not getgenv().SilentAim_Ativo or SA_TargetPos == nil then return false end
-    if SA_CheckCaller and SA_CheckCaller() then return false end
-    return SA_ChanceOK
+    if not getgenv().SilentAim_Ativo then return false, "desligado" end
+    if SA_TargetPos == nil then return false, "sem_alvo" end
+    if SA_CheckCaller and SA_CheckCaller() then return false, "checkcaller" end
+    if not SA_ChanceOK then return false, "chance" end
+    return true
 end
 
 -- // Validação de argumentos (evita corromper chamadas não relacionadas)
@@ -3227,23 +3230,71 @@ local function SA_RestoreMeta(obj, name, old, ghost)
     SA_HookMeta(obj, name, old)
 end
 
+-- // Diagnóstico: conta por que cada chamada de Raycast foi ou não redirecionada.
+-- Fica desligado por padrão (custo zero: um teste booleano por chamada). Ligue
+-- com getgenv().SA_Debug = true e leia getgenv().SA_DebugStats depois de atirar.
+getgenv().SA_Debug = false
+local SA_Stats = { chamadas = 0, redirecionadas = 0, nao_workspace = 0,
+                   sem_metodo = 0, args_invalidos = 0, firefunc = 0, origem_nao_vector3 = 0,
+                   recusas = {}, metodos_vistos = {}, tipos_vistos = {} }
+getgenv().SA_DebugStats = SA_Stats
+local function SA_Stat(key)
+    if not getgenv().SA_Debug then return end
+    SA_Stats[key] = (SA_Stats[key] or 0) + 1
+end
+local function SA_StatMap(map, key)
+    if not getgenv().SA_Debug then return end
+    local k = tostring(key)
+    SA_Stats[map][k] = (SA_Stats[map][k] or 0) + 1
+end
+
 local function SA_NamecallHook(...)
     local method = SA_GetNamecall and SA_GetNamecall()
-    if not SA_CanRun() then return SA_OldNamecall(...) end
+    local podeRodar, motivo = SA_CanRun()
+    if not podeRodar then
+        SA_Stat("chamadas")
+        if getgenv().SA_Debug then SA_StatMap("recusas", motivo) end
+        return SA_OldNamecall(...)
+    end
 
     local args = {...}
     local self = args[1]
-    if self ~= workspace and self ~= Camera then return SA_OldNamecall(...) end
+    if self ~= workspace and self ~= Camera then
+        SA_Stat("chamadas")
+        SA_Stat("nao_workspace")
+        if getgenv().SA_Debug then SA_StatMap("metodos_vistos", method) end
+        return SA_OldNamecall(...)
+    end
 
     -- Raycast: args[2]=origem (Vector3), args[3]=direção
-    if self == workspace and method == "Raycast" and SA_Methods.Raycast then
-        if SA_ValidateArgs(args, "Raycast") and SA_IsFireFunc() then
-            local origin = args[2]
-            if typeof(origin) == "Vector3" then
-                args[3] = SA_Direction(origin, SA_TargetPos)
-                return SA_OldNamecall(unpack(args))
-            end
+    if self == workspace and method == "Raycast" then
+        SA_Stat("chamadas")
+        if getgenv().SA_Debug then SA_StatMap("metodos_vistos", method) end
+        if not SA_Methods.Raycast then
+            SA_Stat("sem_metodo")
+            return SA_OldNamecall(...)
         end
+        if not SA_ValidateArgs(args, "Raycast") then
+            SA_Stat("args_invalidos")
+            if getgenv().SA_Debug then
+                local t = {}
+                for i = 1, 4 do t[i] = typeof(args[i]) end
+                SA_StatMap("tipos_vistos", table.concat(t, ","))
+            end
+            return SA_OldNamecall(...)
+        end
+        if not SA_IsFireFunc() then
+            SA_Stat("firefunc")
+            return SA_OldNamecall(...)
+        end
+        local origin = args[2]
+        if typeof(origin) ~= "Vector3" then
+            SA_Stat("origem_nao_vector3")
+            return SA_OldNamecall(...)
+        end
+        SA_Stat("redirecionadas")
+        args[3] = SA_Direction(origin, SA_TargetPos)
+        return SA_OldNamecall(unpack(args))
     end
 
     -- FindPartOnRay*: args[2]=Ray
@@ -3466,6 +3517,20 @@ getgenv().Vsync_SilentAim = {
     -- Selecao de alvo exposta para o teste exercitar os filtros sem hook.
     UpdateTarget = SA_UpdateTarget,
     GetTargetPart = function() return SA_TargetPart end,
+    -- Diagnóstico: estado do hook e dos métodos ativos. Se `HookAtivo` for
+    -- false, nada mais importa — o tiro nunca passa pelo hook.
+    HookAtivo = function() return SA_NamecallHooked end,
+    Metodos = function()
+        local t = {}
+        for k, v in pairs(SA_Methods) do if v then t[#t + 1] = k end end
+        return t
+    end,
+    Stats = function() return SA_Stats end,
+    ResetStats = function()
+        for k, v in pairs(SA_Stats) do
+            if type(v) == "table" then SA_Stats[k] = {} else SA_Stats[k] = 0 end
+        end
+    end,
 }
 end
 
